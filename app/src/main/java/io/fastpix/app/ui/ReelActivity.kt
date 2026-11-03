@@ -17,6 +17,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.CmcdConfiguration
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
@@ -122,7 +124,10 @@ class ReelActivity : AppCompatActivity() {
      * We swap MediaItems when scrolling to different videos.
      */
     private fun initializePlayer() {
-        player = ExoPlayer.Builder(this).build().apply {
+        // CMCD on: Media3 sends it as request headers, which FastPixBaseMedia3Player reads per request
+        val mediaSourceFactory = DefaultMediaSourceFactory(this)
+            .setCmcdConfigurationFactory(CmcdConfiguration.Factory.DEFAULT)
+        player = ExoPlayer.Builder(this).setMediaSourceFactory(mediaSourceFactory).build().apply {
             // Enable looping
             repeatMode = Player.REPEAT_MODE_ONE
 

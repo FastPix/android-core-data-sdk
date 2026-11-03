@@ -1,9 +1,17 @@
 package io.fastpix.data.utils
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.ConnectivityManager
 import android.os.Build
+import androidx.annotation.RequiresApi
+import android.telephony.TelephonyManager
+import android.telephony.TelephonyDisplayInfo
+import android.telephony.TelephonyCallback
+import android.net.NetworkCapabilities
+import java.util.TimeZone
 
 /**
  * Utility class to gather device information for the Android Data SDK
@@ -157,5 +165,87 @@ class DeviceInfoUtility(
      */
     fun getOSName(): String {
         return getOS()
+    }
+
+    /**
+     * Get the IANA timezone name
+     * @return Timezone name (e.g., "Asia/Kolkata")
+     */
+    fun getTimezoneName(): String? {
+        return TimeZone.getDefault().id
+    }
+
+    /**
+     * Get the current orientation
+     * @return "portrait", "landscape", or null when undefined
+     */
+    fun getDeviceOrientation(): String? {
+        return when (context.resources.configuration.orientation) {
+            Configuration.ORIENTATION_PORTRAIT -> "portrait"
+            Configuration.ORIENTATION_LANDSCAPE -> "landscape"
+            else -> null
+        }
+    }
+
+    /** The latest display info override (LTE-Advanced, 5G NSA), kept by a listener on Android 12+ */
+    @Volatile
+    private var displayOverride: Int? = null
+    @Volatile
+    private var displayNetworkType: Int? = null
+    private var displayListenerRegistered = false
+
+    /**
+     * "wifi", or the cellular generation: "2g", "3g", "LTE", "4g" (LTE-Advanced) or "5g"; null on
+     * Ethernet or when unknown. Read from the radio, which tells LTE-Advanced and 5G apart; when
+     * the radio type can't be read (no READ_PHONE_STATE on older Android), from the OS bandwidth
+     * estimate of the cellular link, which can't
+     */
+    fun getConnectionSpeed(): String? {
+        return try {
+            val connectivityManager =
+                context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val capabilities =
+                connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
+                    ?: return null
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return ConnectionSpeed.WIFI
+            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return null
+            listenForDisplayInfo()
+            val networkType = displayNetworkType ?: dataNetworkType()
+            networkType?.let { ConnectionSpeed.fromRadio(it, displayOverride) }
+                ?: ConnectionSpeed.fromCellularBandwidth(capabilities.linkDownstreamBandwidthKbps)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** The data radio type; null without READ_PHONE_STATE */
+    @SuppressLint("MissingPermission") // a missing permission is caught: the bandwidth fallback is used
+    private fun dataNetworkType(): Int? = try {
+        val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        telephony?.dataNetworkType?.takeIf { it != TelephonyManager.NETWORK_TYPE_UNKNOWN }
+    } catch (e: SecurityException) {
+        null
+    }
+
+    /** Display info is the only public way to tell LTE-Advanced and 5G NSA from LTE */
+    @SuppressLint("MissingPermission") // a missing permission is caught: the radio type alone is used
+    @Synchronized
+    private fun listenForDisplayInfo() {
+        if (displayListenerRegistered || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        displayListenerRegistered = true
+        try {
+            val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+            telephony.registerTelephonyCallback(context.mainExecutor, DisplayInfoCallback())
+        } catch (e: SecurityException) {
+            // Without the permission on this device: the radio type alone is used
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private inner class DisplayInfoCallback : TelephonyCallback(), TelephonyCallback.DisplayInfoListener {
+        override fun onDisplayInfoChanged(telephonyDisplayInfo: TelephonyDisplayInfo) {
+            displayNetworkType = telephonyDisplayInfo.networkType.takeIf { it != TelephonyManager.NETWORK_TYPE_UNKNOWN }
+            displayOverride = telephonyDisplayInfo.overrideNetworkType
+        }
     }
 }

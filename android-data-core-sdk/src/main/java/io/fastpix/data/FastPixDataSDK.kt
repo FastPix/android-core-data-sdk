@@ -4,6 +4,15 @@ import android.content.Context
 import android.util.Log
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.domain.SDKConfiguration
+import io.fastpix.data.domain.listeners.PlayerListener
+import io.fastpix.data.domain.model.events.AdEventBuilder
+import io.fastpix.data.domain.tracking.AdTracker
+import io.fastpix.data.domain.tracking.PlaybackTracker
+import io.fastpix.data.domain.tracking.PlayheadTracker
+import io.fastpix.data.domain.tracking.PlayerStateTracker
+import io.fastpix.data.domain.tracking.RenditionTracker
+import io.fastpix.data.domain.tracking.SdkFeatures
+import io.fastpix.data.domain.tracking.TrackedFields
 import io.fastpix.data.domain.enums.PlayerEventType
 import io.fastpix.data.domain.lifecycle.SdkLifecycleState
 import io.fastpix.data.domain.model.events.BufferedEventBuilder
@@ -61,14 +70,31 @@ class FastPixDataSDK {
     fun isInitialized(): Boolean = currentState().isAcceptingEvents()
 
     /**
+     * True when this SDK is tracking a view for [listener]. The SDK tracks one player at a time;
+     * a player that is not the tracked one must not dispatch events or release the SDK.
+     */
+    fun isTracking(listener: PlayerListener): Boolean =
+        currentState().isAcceptingEvents() && configuration?.playerListener === listener
+
+    /**
      * Initialize the FastPix SDK. Validates configuration, initializes dependencies and pipeline.
-     * Multiple calls are safely ignored when already [SdkLifecycleState.INITIALIZED].
+     * Multiple calls are safely ignored when already [SdkLifecycleState.INITIALIZED]. A call for a
+     * different player while one is tracked is rejected: only one player can be tracked at a time.
      */
     @Synchronized
     fun initialize(config: SDKConfiguration, context: Context) {
-        Logger.configure(config.enableLogging && true)
+        Logger.configure(config.enableLogging)
         when (currentState()) {
-            SdkLifecycleState.INITIALIZED -> return
+            SdkLifecycleState.INITIALIZED -> {
+                if (configuration?.playerListener !== config.playerListener) {
+                    Logger.logWarning(
+                        TAG,
+                        "initialize() rejected: a view is already tracked for another player. " +
+                                "Only one player can be tracked at a time; this player is not tracked"
+                    )
+                }
+                return
+            }
             SdkLifecycleState.INITIALIZING -> return
             SdkLifecycleState.RELEASING, SdkLifecycleState.RELEASED -> {
                 Logger.logWarning(
@@ -78,7 +104,8 @@ class FastPixDataSDK {
                 return
             }
 
-            SdkLifecycleState.NOT_INITIALIZED -> {}
+            // The only state that goes on to initialize below
+            SdkLifecycleState.NOT_INITIALIZED -> Unit
         }
 
         if (!lifecycleState.get().canTransitionTo(SdkLifecycleState.INITIALIZING)) return
@@ -101,6 +128,11 @@ class FastPixDataSDK {
 
         DependencyContainer.initialize(context)
         ViewWatchCounter.reset()
+        PlayerStateTracker.reset()
+        RenditionTracker.reset()
+        PlaybackTracker.reset()
+        PlayheadTracker.reset()
+        AdTracker.reset()
         initializeDependencies()
 
         ViewWatchCounter.start()
@@ -114,7 +146,7 @@ class FastPixDataSDK {
         )
         Logger.log(
             TAG,
-            "${Logger.SDK_INITIALIZED}: debugEnabled=${config.enableLogging && true}, videoId=${config.videoData?.videoId ?: "none"}"
+            "${Logger.SDK_INITIALIZED}: debugEnabled=${config.enableLogging}, videoId=${config.videoData?.videoId ?: "none"}"
         )
     }
 
@@ -139,6 +171,25 @@ class FastPixDataSDK {
         val build: (SDKConfiguration, Int?) -> io.fastpix.data.domain.model.events.BaseEvent,
         val sideEffect: () -> Unit
     )
+
+    /** Ad events and the tracker event each one applies */
+    private val AD_EVENT_TYPES: Map<PlayerEventType, AdTracker.AdEventType> = mapOf(
+        PlayerEventType.adRequest to AdTracker.AdEventType.REQUEST,
+        PlayerEventType.adResponse to AdTracker.AdEventType.RESPONSE,
+        PlayerEventType.adBreakStart to AdTracker.AdEventType.BREAK_START,
+        PlayerEventType.adPlay to AdTracker.AdEventType.PLAY,
+        PlayerEventType.adPlaying to AdTracker.AdEventType.PLAYING,
+        PlayerEventType.adImpression to AdTracker.AdEventType.IMPRESSION,
+        PlayerEventType.adPause to AdTracker.AdEventType.PAUSE,
+        PlayerEventType.adEnded to AdTracker.AdEventType.ENDED,
+        PlayerEventType.adError to AdTracker.AdEventType.ERROR,
+        PlayerEventType.adBreakEnd to AdTracker.AdEventType.BREAK_END,
+        PlayerEventType.prerollScheduled to AdTracker.AdEventType.PREROLL_SCHEDULED,
+        PlayerEventType.prerollRequested to AdTracker.AdEventType.PREROLL_REQUESTED,
+    )
+
+    /** Seeks inside an ad break are the player repositioning itself around the ad, not the viewer */
+    private val DROPPED_DURING_AD_BREAK = setOf(PlayerEventType.seeking, PlayerEventType.seeked)
 
     private val eventDispatchTable: Map<PlayerEventType, EventDispatchSpec> by lazy {
         mapOf(
@@ -263,8 +314,19 @@ class FastPixDataSDK {
             return
         }
 
+        AD_EVENT_TYPES[event]?.let { adEvent ->
+            handleAdEvent(config, dispatcher, adEvent, videoId, playerInstanceId)
+            return
+        }
+        if (event in DROPPED_DURING_AD_BREAK && AdTracker.isBreakActive()) {
+            Logger.log(TAG, "EVENT_SKIPPED: $event inside an ad break")
+            return
+        }
+
         val spec = eventDispatchTable[event] ?: return
         spec.sideEffect()
+        AdTracker.onContentEvent(spec.eventName)
+        RenditionTracker.onContentEvent(spec.eventName)
         emitEvent(
             dispatcher,
             spec.build(config, playheadTimeOverride),
@@ -272,6 +334,32 @@ class FastPixDataSDK {
             videoId,
             playerInstanceId
         )
+    }
+
+    /**
+     * Applies an ad event to the ad state. The event itself is sent only once the collector
+     * accepts ad events; until then its fields ride the next content event
+     */
+    private fun handleAdEvent(
+        config: SDKConfiguration,
+        dispatcher: EventDispatcher,
+        type: AdTracker.AdEventType,
+        videoId: String?,
+        playerInstanceId: String?
+    ) {
+        val listener = config.playerListener
+        RenditionTracker.onAdBoundary()
+        AdTracker.onAdEvent(
+            type = type,
+            ad = listener.currentAd(),
+            contentStarted = PlaybackTracker.hasStarted(),
+            contentDurationMs = listener.sourceDuration()?.toLong()?.takeIf { it > 0 },
+        )
+        if (!SdkFeatures.AD_EVENT_BEACONS_ENABLED) {
+            Logger.log(TAG, "AD_EVENT_TRACKED: ${type.wireName}")
+            return
+        }
+        emitEvent(dispatcher, AdEventBuilder.build(config, type), type.wireName, videoId, playerInstanceId)
     }
 
     private fun handleViewBegin(
@@ -313,6 +401,11 @@ class FastPixDataSDK {
         )
         SessionService.initializeSession()
         sdkStateService?.clearSdkState()
+        PlayerStateTracker.reset()
+        RenditionTracker.reset()
+        PlaybackTracker.reset()
+        PlayheadTracker.reset()
+        AdTracker.reset()
         configuration?.let { sdkStateService?.updateSDKConfiguration(it) }
         ViewWatchCounter.reset()
         ViewWatchCounter.start()
@@ -369,6 +462,7 @@ class FastPixDataSDK {
 
         config?.let {
             val viewCompletedEvent = ViewCompletedEventBuilder.build(it, playheadTimeOverride)
+            viewCompletedEvent.trackedFields = TrackedFields.prepare(it, "viewCompleted", viewCompletedEvent.playheadTime).fields
             val payload = EventJsonCodec.serialize(viewCompletedEvent)
             Logger.log(
                 TAG,
@@ -381,6 +475,11 @@ class FastPixDataSDK {
         Logger.log(TAG, "${Logger.SDK_RELEASE_STARTED}")
 
         eventDispatcher?.flushAndShutdown()
+        PlayerStateTracker.reset()
+        RenditionTracker.reset()
+        PlaybackTracker.reset()
+        PlayheadTracker.reset()
+        AdTracker.reset()
         DependencyContainer.prepareForRelease()
         eventDispatcher?.cleanThroughWorkManager(null)
         eventDispatcher = null
@@ -400,6 +499,8 @@ class FastPixDataSDK {
         playerInstanceId: String?
     ) {
         Logger.log("EVENT_NAME_KEY", eventName)
+        val prepared = configuration?.let { config -> TrackedFields.prepare(config, eventName, eventData.playheadTime) }
+        eventData.trackedFields = prepared?.fields
         val payload = EventJsonCodec.serialize(eventData)
         Logger.log(
             TAG,
@@ -407,8 +508,12 @@ class FastPixDataSDK {
             videoId = videoId,
             playerInstanceId = playerInstanceId
         )
-        val enqueued = dispatcher.dispatchEvent(eventData)
+        // The change baseline moves only once the event is written to Room, so an event lost before
+        // that leaves its changes to ride the next one
+        val enqueued = dispatcher.dispatchEvent(eventData) { prepared?.commit() }
         if (enqueued) {
+            // Counted on acceptance: an event lost after this point still counts, so the backend sees the gap
+            PlaybackTracker.onEventAccepted()
             Logger.log(
                 TAG,
                 "EVENT_EMIT_AFTER: event=$eventName enqueue=success",

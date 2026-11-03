@@ -29,12 +29,18 @@ android {
             )
         }
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
     kotlinOptions {
         jvmTarget = "11"
+        // Interface methods with bodies compile to Java default methods, so Java classes
+        // implementing PlayerListener inherit new methods instead of failing to compile
+        freeCompilerArgs += listOf("-jvm-default=enable")
     }
 }
 
@@ -53,6 +59,16 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.arch.core.testing)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.work.testing)
+    // CMCD proof: real Media3 against a local mock server
+    testImplementation(libs.exoplayer.core)
+    testImplementation(libs.androidx.media3.exoplayer.hls)
+    testImplementation(libs.androidx.media3.exoplayer.dash)
+    testImplementation(libs.androidx.media3.test.utils)
+    testImplementation(libs.androidx.media3.test.utils.robolectric)
+    testImplementation(libs.mockwebserver)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
 
@@ -90,7 +106,7 @@ publishing {
         create<MavenPublication>("bar") {
             groupId = "io.fastpix.data"
             artifactId = "core"
-            version = "1.3.1"
+            version = "1.3.2"
             artifact("${buildDir}/outputs/aar/android-data-core-sdk-release.aar")
 
             pom.withXml {

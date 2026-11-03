@@ -7,6 +7,9 @@ import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.domain.model.EventRequest
 import io.fastpix.data.domain.model.Metadata
 import io.fastpix.data.sdkBuild.SDKBuildConfig
+import io.fastpix.data.domain.repository.EventApiService
+import io.fastpix.data.storage.EventStore
+import io.fastpix.data.storage.SessionEntity
 import io.fastpix.data.storage.SessionStatus
 import io.fastpix.data.utils.Logger
 import kotlinx.coroutines.CancellationException
@@ -39,50 +42,8 @@ class EventUploadWorker(
             Logger.log(TAG, "UPLOAD_SCAN: sessions=${allSessions.size}")
 
             for (session in allSessions) {
-                Logger.log(
-                    TAG,
-                    "SESSION_UPLOAD_START: sessionId=${session.sessionId} viewId=${session.viewId} status=${session.status}"
-                )
-                while (true) {
-                    val events = eventStore.loadSessionEvents(session.sessionId, MAX_BATCH_SIZE)
-                    if (events.isEmpty()) {
-                        if (session.status == SessionStatus.COMPLETED) {
-                            eventStore.deleteSessionIfEmpty(session.sessionId)
-                        }
-                        Logger.log(
-                            TAG,
-                            "SESSION_UPLOAD_DONE: sessionId=${session.sessionId} noMoreEvents=true"
-                        )
-                        break
-                    }
-
-                    val request = EventRequest(
-                        metadata = Metadata(transmission_timestamp = System.currentTimeMillis()),
-                        events = events.map { it.second }
-                    )
-                    Logger.log(
-                        TAG,
-                        "NETWORK_REQUEST_START: sessionId=${session.sessionId} batchSize=${events.size}"
-                    )
-
-                    val response = apiService.sendEvents(request)
-                    Logger.log(
-                        TAG,
-                        "NETWORK_REQUEST_COMPLETE: sessionId=${session.sessionId} code=${response.code()} success=${response.isSuccessful}"
-                    )
-                    if (!response.isSuccessful) {
-                        Logger.logWarning(
-                            TAG,
-                            "Upload failed for session=${session.sessionId}, viewId=${session.viewId}, code=${response.code()}"
-                        )
-                        return Result.retry()
-                    }
-
-                    eventStore.deleteUploadedEvents(events.map { it.first })
-                    if (session.status == SessionStatus.COMPLETED) {
-                        eventStore.deleteSessionIfEmpty(session.sessionId)
-                    }
-                }
+                // A failed batch stops the run; the stored events stay and the retry sends them again
+                if (!uploadSession(session, eventStore, apiService)) return Result.retry()
             }
 
             Logger.log(TAG, "WORK_COMPLETE: workId=$id result=success")
@@ -93,6 +54,61 @@ class EventUploadWorker(
         } catch (e: Exception) {
             Logger.logError(TAG, "Upload worker failed: ${e.message}", e)
             Result.retry()
+        }
+    }
+
+    /**
+     * Uploads every stored event of one view, in batches that each hold that view only, and
+     * deletes each batch once accepted. Returns false at the first batch the backend rejects
+     */
+    private suspend fun uploadSession(
+        session: SessionEntity,
+        eventStore: EventStore,
+        apiService: EventApiService,
+    ): Boolean {
+        Logger.log(
+            TAG,
+            "SESSION_UPLOAD_START: sessionId=${session.sessionId} viewId=${session.viewId} status=${session.status}"
+        )
+        while (true) {
+            val events = eventStore.loadSessionEvents(session.sessionId, MAX_BATCH_SIZE)
+            if (events.isEmpty()) {
+                if (session.status == SessionStatus.COMPLETED) {
+                    eventStore.deleteSessionIfEmpty(session.sessionId)
+                }
+                Logger.log(
+                    TAG,
+                    "SESSION_UPLOAD_DONE: sessionId=${session.sessionId} noMoreEvents=true"
+                )
+                return true
+            }
+
+            val request = EventRequest(
+                metadata = Metadata(transmissionTimestamp = System.currentTimeMillis()),
+                events = events.map { it.second }
+            )
+            Logger.log(
+                TAG,
+                "NETWORK_REQUEST_START: sessionId=${session.sessionId} batchSize=${events.size}"
+            )
+
+            val response = apiService.sendEvents(request)
+            Logger.log(
+                TAG,
+                "NETWORK_REQUEST_COMPLETE: sessionId=${session.sessionId} code=${response.code()} success=${response.isSuccessful}"
+            )
+            if (!response.isSuccessful) {
+                Logger.logWarning(
+                    TAG,
+                    "Upload failed for session=${session.sessionId}, viewId=${session.viewId}, code=${response.code()}"
+                )
+                return false
+            }
+
+            eventStore.deleteUploadedEvents(events.map { it.first })
+            if (session.status == SessionStatus.COMPLETED) {
+                eventStore.deleteSessionIfEmpty(session.sessionId)
+            }
         }
     }
 

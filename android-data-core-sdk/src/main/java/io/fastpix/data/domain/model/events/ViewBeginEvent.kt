@@ -7,6 +7,7 @@ import io.fastpix.data.sdkBuild.SDKBuildConfig
 import io.fastpix.data.di.DependencyContainer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class ViewBeginEvent(
@@ -22,11 +23,13 @@ class ViewBeginEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("vest") var viewBegin: Long? = null,
     @SerialName("snid") var sessionId: String? = null,
     @SerialName("snst") var sessionStart: String? = null,
     @SerialName("vdsour") var videoSourceUrl: String? = null,
     @SerialName("vdsohn") var videoHostName: String? = null,
+    @SerialName("vdsodn") var videoSourceDomain: String? = null,
     @SerialName("snepti") var sessionExpires: String? = null,
     @SerialName("fpviid") var fpViewerId: String? = null,
     @SerialName("vdtt") var videoTitle: String? = null,
@@ -37,6 +40,7 @@ class ViewBeginEvent(
     @SerialName("demr") var deviceManufacturer: String? = null,
     @SerialName("demo") var deviceModel: String? = null,
     @SerialName("plvn") var playerVersion: String? = null,
+    @SerialName("plpo") var playerPoster: String? = null,
     @SerialName("plwt") var playerWidth: String? = null,
     @SerialName("plht") var playerHeight: String? = null,
     @SerialName("rqvdwt") var videoWidth: String? = null,
@@ -75,6 +79,27 @@ class ViewBeginEvent(
     @SerialName("cm9") var cm9: String? = null,
     @SerialName("cm10") var cm10: String? = null,
     @SerialName("vdcn") var videoCDN: String? = null,
+    @SerialName("apna") var hostApplicationName: String? = null,
+    @SerialName("apvn") var hostApplicationVersion: String? = null,
+    @SerialName("paty") var pageType: String? = null,
+    @SerialName("ctid") var contentId: String? = null,
+    @SerialName("deid") var deviceId: String? = null,
+    @SerialName("vipk") var viewerPlan: String? = null,
+    @SerialName("vipkcg") var viewerPlanCategory: String? = null,
+    @SerialName("vipkss") var viewerPlanStatus: String? = null,
+    @SerialName("vitzna") var viewerTimezoneName: String? = null,
+    @SerialName("vicisf") var viewerConnectionSpeed: String? = null,
+    @SerialName("videor") var viewerDeviceOrientation: String? = null,
+    @SerialName("vdbd") var videoBrand: String? = null,
+    @SerialName("vdaf") var videoAffiliate: String? = null,
+    @SerialName("vdcwid") var videoCreatorId: String? = null,
+    @SerialName("vddc") var videoDescription: String? = null,
+    @SerialName("vdmets") var videoMediaTags: String? = null,
+    @SerialName("vdcc") var declaredVideoCodec: String? = null,
+    @SerialName("vdaocc") var declaredAudioCodec: String? = null,
+    @SerialName("vddyrgty") var videoDynamicRangeType: String? = null,
+    @SerialName("vedmle") var viewDrmLevel: String? = null,
+    @SerialName("vecnegpf") var viewCdnEdgePop: String? = null,
 ) : BaseEvent
 
 object ViewBeginEventBuilder {
@@ -106,6 +131,9 @@ object ViewBeginEventBuilder {
             videoHostName = Utils.getDomain(
                 configService.videoData?.videoSourceUrl ?: playerListener.sourceUrl()
             ),
+            videoSourceDomain = Utils.getSourceDomain(
+                configService.videoData?.videoSourceUrl ?: playerListener.sourceUrl()
+            ),
             sessionExpires = SessionService.getSessionExpireTime()?.toString(),
             fpViewerId = DependencyContainer.getViewerPref()?.getViewerId(),
             videoTitle = configService.videoData?.videoTitle,
@@ -116,6 +144,7 @@ object ViewBeginEventBuilder {
             deviceManufacturer = deviceInfoUtility.getDeviceManufacturer(),
             deviceModel = deviceInfoUtility.getDeviceModel(),
             playerVersion = configService.playerData?.playerVersion,
+            playerPoster = configService.playerData?.playerPoster,
             playerWidth = playerListener.playerWidth()?.toString(),
             playerHeight = playerListener.playerHeight()?.toString(),
             videoWidth = playerListener.videoSourceWidth()?.toString(),
@@ -153,7 +182,28 @@ object ViewBeginEventBuilder {
             cm7 = configService.customData?.customField7,
             cm8 = configService.customData?.customField8,
             cm9 = configService.customData?.customField9,
-            cm10 = configService.customData?.customField10
+            cm10 = configService.customData?.customField10,
+            hostApplicationName = configService.applicationData?.applicationName,
+            hostApplicationVersion = configService.applicationData?.applicationVersion,
+            pageType = configService.applicationData?.pageType,
+            contentId = configService.applicationData?.contentId,
+            deviceId = configService.applicationData?.deviceId,
+            viewerPlan = configService.viewerData?.viewerPlan,
+            viewerPlanCategory = configService.viewerData?.viewerPlanCategory,
+            viewerPlanStatus = configService.viewerData?.viewerPlanStatus,
+            viewerTimezoneName = deviceInfoUtility.getTimezoneName(),
+            viewerConnectionSpeed = deviceInfoUtility.getConnectionSpeed(),
+            viewerDeviceOrientation = deviceInfoUtility.getDeviceOrientation(),
+            videoBrand = configService.videoData?.videoBrand,
+            videoAffiliate = configService.videoData?.videoAffiliate,
+            videoCreatorId = configService.videoData?.videoCreatorId,
+            videoDescription = configService.videoData?.videoDescription,
+            videoMediaTags = configService.videoData?.videoMediaTags,
+            declaredVideoCodec = configService.videoData?.videoCodec,
+            declaredAudioCodec = configService.videoData?.videoAudioCodec,
+            videoDynamicRangeType = configService.videoData?.videoDynamicRangeType,
+            viewDrmLevel = configService.videoData?.videoDrmLevel,
+            viewCdnEdgePop = configService.videoData?.videoCdnEdgePop,
         )
     }
 }

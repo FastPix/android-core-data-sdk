@@ -1,6 +1,8 @@
 package io.fastpix.data.storage
 
+import io.fastpix.data.domain.model.events.AdEvent
 import io.fastpix.data.domain.model.events.BaseEvent
+import io.fastpix.data.domain.tracking.AdTracker
 import io.fastpix.data.domain.model.events.BufferedEvent
 import io.fastpix.data.domain.model.events.BufferingEvent
 import io.fastpix.data.domain.model.events.EndedEvent
@@ -18,9 +20,12 @@ import io.fastpix.data.domain.model.events.SeekingEvent
 import io.fastpix.data.domain.model.events.VariantChangedEvent
 import io.fastpix.data.domain.model.events.ViewBeginEvent
 import io.fastpix.data.domain.model.events.ViewCompletedEvent
+import io.fastpix.data.utils.FlattenedEventSerializer
 import io.fastpix.data.utils.JsonSerializer
 import io.fastpix.data.utils.Logger
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.reflect.KClass
@@ -34,25 +39,30 @@ object EventJsonCodec {
         val serializer: KSerializer<out BaseEvent>
     )
 
-    private val bindings: List<Binding> = listOf(
-        Binding("play", PlayEvent::class, PlayEvent.serializer()),
-        Binding("playing", PlayingEvent::class, PlayingEvent.serializer()),
-        Binding("pause", PauseEvent::class, PauseEvent.serializer()),
-        Binding("ended", EndedEvent::class, EndedEvent.serializer()),
-        Binding("pulse", PulseEvent::class, PulseEvent.serializer()),
-        Binding("seeked", SeekedEvent::class, SeekedEvent.serializer()),
-        Binding("seeking", SeekingEvent::class, SeekingEvent.serializer()),
-        Binding("buffered", BufferedEvent::class, BufferedEvent.serializer()),
-        Binding("buffering", BufferingEvent::class, BufferingEvent.serializer()),
-        Binding("error", ErrorEvent::class, ErrorEvent.serializer()),
-        Binding("playerReady", PlayerReadyEvent::class, PlayerReadyEvent.serializer()),
-        Binding("viewBegin", ViewBeginEvent::class, ViewBeginEvent.serializer()),
-        Binding("viewCompleted", ViewCompletedEvent::class, ViewCompletedEvent.serializer()),
-        Binding("variantChanged", VariantChangedEvent::class, VariantChangedEvent.serializer()),
-        Binding("requestCompleted", RequestCompletedEvent::class, RequestCompletedEvent.serializer()),
-        Binding("requestFailed", RequestFailedEvent::class, RequestFailedEvent.serializer()),
-        Binding("requestCanceled", RequestCancelledEvent::class, RequestCancelledEvent.serializer()),
+    private val coreBindings: List<Binding> = listOf(
+        Binding("play", PlayEvent::class, FlattenedEventSerializer(PlayEvent.serializer())),
+        Binding("playing", PlayingEvent::class, FlattenedEventSerializer(PlayingEvent.serializer())),
+        Binding("pause", PauseEvent::class, FlattenedEventSerializer(PauseEvent.serializer())),
+        Binding("ended", EndedEvent::class, FlattenedEventSerializer(EndedEvent.serializer())),
+        Binding("pulse", PulseEvent::class, FlattenedEventSerializer(PulseEvent.serializer())),
+        Binding("seeked", SeekedEvent::class, FlattenedEventSerializer(SeekedEvent.serializer())),
+        Binding("seeking", SeekingEvent::class, FlattenedEventSerializer(SeekingEvent.serializer())),
+        Binding("buffered", BufferedEvent::class, FlattenedEventSerializer(BufferedEvent.serializer())),
+        Binding("buffering", BufferingEvent::class, FlattenedEventSerializer(BufferingEvent.serializer())),
+        Binding("error", ErrorEvent::class, FlattenedEventSerializer(ErrorEvent.serializer())),
+        Binding("playerReady", PlayerReadyEvent::class, FlattenedEventSerializer(PlayerReadyEvent.serializer())),
+        Binding("viewBegin", ViewBeginEvent::class, FlattenedEventSerializer(ViewBeginEvent.serializer())),
+        Binding("viewCompleted", ViewCompletedEvent::class, FlattenedEventSerializer(ViewCompletedEvent.serializer())),
+        Binding("variantChanged", VariantChangedEvent::class, FlattenedEventSerializer(VariantChangedEvent.serializer())),
+        Binding("requestCompleted", RequestCompletedEvent::class, FlattenedEventSerializer(RequestCompletedEvent.serializer())),
+        Binding("requestFailed", RequestFailedEvent::class, FlattenedEventSerializer(RequestFailedEvent.serializer())),
+        Binding("requestCanceled", RequestCancelledEvent::class, FlattenedEventSerializer(RequestCancelledEvent.serializer())),
     )
+
+    private val bindings: List<Binding> = coreBindings +
+        AdTracker.AdEventType.entries.map {
+            Binding(it.wireName, AdEvent::class, FlattenedEventSerializer(AdEvent.serializer()))
+        }
 
     private val byClass: Map<KClass<out BaseEvent>, KSerializer<out BaseEvent>> =
         bindings.associate { it.klass to it.serializer }
@@ -60,11 +70,20 @@ object EventJsonCodec {
     private val byName: Map<String, KSerializer<out BaseEvent>> =
         bindings.associate { it.eventName to it.serializer }
 
+    /**
+     * Version of the stored event format, written into each stored event as [FORMAT_VERSION_KEY].
+     * The key is unknown to every event class, so it is dropped on decode and never uploaded.
+     * Bump it when the stored form changes so old rows can be migrated explicitly.
+     */
+    const val FORMAT_VERSION = 1
+    const val FORMAT_VERSION_KEY = "_sv"
+
     fun serialize(event: BaseEvent): String? {
         return try {
             @Suppress("UNCHECKED_CAST")
             val serializer = byClass[event::class] as? KSerializer<BaseEvent> ?: return null
-            JsonSerializer.json.encodeToString(serializer, event)
+            val encoded = JsonSerializer.json.encodeToJsonElement(serializer, event).jsonObject
+            JsonObject(encoded + (FORMAT_VERSION_KEY to JsonPrimitive(FORMAT_VERSION))).toString()
         } catch (e: Exception) {
             Logger.logError(TAG, "Failed to serialize event", e)
             null

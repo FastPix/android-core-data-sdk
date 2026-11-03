@@ -3,8 +3,10 @@ package io.fastpix.data.domain.model.events
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.scalingTracker
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 
 @Serializable
@@ -21,6 +23,7 @@ class SeekingEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("vetlctpbti") var viewTotalContentPlayBackTime: String? = null,
     @SerialName("vemauppg") var viewMaxUpScalePercentage: Double? = null,
     @SerialName("vemadopg") var viewMaxDownScalePercentage: Double? = null,
@@ -37,6 +40,7 @@ object SeekingEventBuilder {
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()
         val base = BaseEventFactory.create(configService)
         eventDataCalculator.onSeekingEvent()
+        PlaybackTracker.onSeeking()
         val playheadTime = playheadTimeOverride ?: base.playheadTime
         val playerListener = configService.playerListener
         val currentPlayheadTime = playheadTimeOverride ?: playerListener.playHeadTime() ?: 0
@@ -53,11 +57,11 @@ object SeekingEventBuilder {
             viewWatchTime = base.viewWatchTime,
             connectionType = base.connectionType,
             isPlayerFullScreen = base.isPlayerFullScreen,
-            viewTotalContentPlayBackTime = scalingTracker.getTotalPlaybackTime().toString(),
-            viewMaxUpScalePercentage = scalingTracker.getCurrentMaxUpscale(),
-            viewMaxDownScalePercentage = scalingTracker.getCurrentMaxDownscale(),
-            viewTotalUpScaling = scalingTracker.getTotalUpscalingTimeWeighted(),
-            viewTotalDownScaling = scalingTracker.getTotalDownscalingTimeWeighted(),
+            viewTotalContentPlayBackTime = scalingTracker.totalPlaybackTime.toString(),
+            viewMaxUpScalePercentage = scalingTracker.currentMaxUpscale,
+            viewMaxDownScalePercentage = scalingTracker.currentMaxDownscale,
+            viewTotalUpScaling = scalingTracker.totalUpscalingTimeWeighted,
+            viewTotalDownScaling = scalingTracker.totalDownscalingTimeWeighted,
             eventName = "seeking"
         )
     }

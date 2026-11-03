@@ -15,5 +15,5 @@ data class EventRequest(
 @Serializable
 data class Metadata(
     @SerialName("transmission_timestamp")
-    val transmission_timestamp: Long
+    val transmissionTimestamp: Long
 )

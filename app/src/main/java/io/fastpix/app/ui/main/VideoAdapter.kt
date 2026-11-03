@@ -13,7 +13,7 @@ class VideoAdapter() :
     inner class VideoViewHolder(val binding: VideoRowBinding) :
         RecyclerView.ViewHolder(binding.root) {
         fun bindDataToUI(model: DummyData?) {
-            binding.tvTitle.text = model?.id
+            binding.tvTitle.text = model?.title ?: model?.id
             binding.tvPlaybackId.text = model?.url
 
             binding.root.setOnClickListener {

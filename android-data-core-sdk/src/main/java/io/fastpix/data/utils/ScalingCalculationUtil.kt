@@ -32,34 +32,43 @@ class ScalingCalculationUtil {
         }
     }
 
-    /**
-     * Calculates scaling metrics exactly as implemented in AdaptiveScalingMonitor.
-     *
-     * @param playerWidth Current player width in pixels
-     * @param playerHeight Current player height in pixels
-     * @param videoSourceWidth Original video source width in pixels
-     * @param videoSourceHeight Original video source height in pixels
-     * @param currentMaxUpscale Current maximum upscale percentage from previous calculations
-     * @param currentMaxDownscale Current maximum downscale percentage from previous calculations
-     * @param timeDelta Time duration in milliseconds for this scaling state (playhead time difference)
-     * @param totalPlaybackTime Total playback time accumulated so far
-     * @param totalUpscalingTimeWeighted Total upscaling time-weighted value accumulated so far
-     * @param totalDownscalingTimeWeighted Total downscaling time-weighted value accumulated so far
-     * @return ScalingResult containing all calculated values
-     */
+    /** Player and video source size for one interval, in pixels */
+    data class Dimensions(
+        val playerWidth: Int,
+        val playerHeight: Int,
+        val videoSourceWidth: Int,
+        val videoSourceHeight: Int,
+    )
+
+    /** Values accumulated over the view before the interval being calculated */
+    data class Accumulated(
+        val maxUpscale: Double = 0.0,
+        val maxDownscale: Double = 0.0,
+        val totalPlaybackTime: Long = 0L,
+        val totalUpscalingTimeWeighted: Double = 0.0,
+        val totalDownscalingTimeWeighted: Double = 0.0,
+    )
+
     companion object {
+        /**
+         * Calculates scaling metrics exactly as implemented in AdaptiveScalingMonitor.
+         *
+         * @param dimensions Player and video source size during the interval
+         * @param previous Maximums and time-weighted totals from earlier intervals
+         * @param timeDelta Time duration in milliseconds for this scaling state (playhead time difference)
+         * @return ScalingResult containing all calculated values
+         */
         fun calculateScalingMetrics(
-            playerWidth: Int,
-            playerHeight: Int,
-            videoSourceWidth: Int,
-            videoSourceHeight: Int,
-            currentMaxUpscale: Double,
-            currentMaxDownscale: Double,
+            dimensions: Dimensions,
+            previous: Accumulated,
             timeDelta: Long,
-            totalPlaybackTime: Long,
-            totalUpscalingTimeWeighted: Double,
-            totalDownscalingTimeWeighted: Double
         ): ScalingResult {
+            val (playerWidth, playerHeight, videoSourceWidth, videoSourceHeight) = dimensions
+            val currentMaxUpscale = previous.maxUpscale
+            val currentMaxDownscale = previous.maxDownscale
+            val totalPlaybackTime = previous.totalPlaybackTime
+            val totalUpscalingTimeWeighted = previous.totalUpscalingTimeWeighted
+            val totalDownscalingTimeWeighted = previous.totalDownscalingTimeWeighted
 
             // Exact same calculation as AdaptiveScalingMonitor.CallToChangeTime() [Reference code equivalent]
             val widthOfSourceWidth = playerWidth.toDouble() / videoSourceWidth.toDouble()
@@ -90,6 +99,32 @@ class ScalingCalculationUtil {
                 totalDownscalingTimeWeighted = newTotalDownscalingTimeWeighted
             )
         }
+
+        /**
+         * Binary compatibility with SDK 1.3.1: the signature as 1.3.1 compiled it. Hidden from source.
+         * The parameter list is the 1.3.1 signature and cannot be shortened
+         */
+        @Suppress("kotlin:S107")
+        @Deprecated("Kept for binaries compiled against 1.3.1", level = DeprecationLevel.HIDDEN)
+        fun calculateScalingMetrics(
+            playerWidth: Int,
+            playerHeight: Int,
+            videoSourceWidth: Int,
+            videoSourceHeight: Int,
+            currentMaxUpscale: Double,
+            currentMaxDownscale: Double,
+            timeDelta: Long,
+            totalPlaybackTime: Long,
+            totalUpscalingTimeWeighted: Double,
+            totalDownscalingTimeWeighted: Double
+        ): ScalingResult = calculateScalingMetrics(
+            Dimensions(playerWidth, playerHeight, videoSourceWidth, videoSourceHeight),
+            Accumulated(
+                currentMaxUpscale, currentMaxDownscale, totalPlaybackTime,
+                totalUpscalingTimeWeighted, totalDownscalingTimeWeighted,
+            ),
+            timeDelta,
+        )
     }
 }
 
@@ -103,12 +138,17 @@ class ScalingCalculationUtil {
  */
 class ScalingTracker {
 
-    // Accumulated tracking variables (persist across multiple intervals)
-    private var currentMaxUpscale: Double = 0.0
-    private var currentMaxDownscale: Double = 0.0
-    private var totalPlaybackTime: Long = 0L
-    private var totalUpscalingTimeWeighted: Double = 0.0
-    private var totalDownscalingTimeWeighted: Double = 0.0
+    // Accumulated tracking values (persist across multiple intervals); read-only outside the tracker
+    var currentMaxUpscale: Double = 0.0
+        private set
+    var currentMaxDownscale: Double = 0.0
+        private set
+    var totalPlaybackTime: Long = 0L
+        private set
+    var totalUpscalingTimeWeighted: Double = 0.0
+        private set
+    var totalDownscalingTimeWeighted: Double = 0.0
+        private set
     
     // Current interval tracking variables (reset after each calculation)
     private var intervalStartTime: Long? = null
@@ -116,25 +156,6 @@ class ScalingTracker {
     private var storedPlayerHeight: Int? = null
     private var storedVideoSourceWidth: Int? = null
     private var storedVideoSourceHeight: Int? = null
-
-    /**
-     * Legacy method for backward compatibility - now mapped to data collection
-     * @deprecated Use collectDataForScaling() instead for proper two-phase behavior
-     */
-    @Deprecated("Use collectDataForScaling() for proper two-phase behavior",
-                ReplaceWith("collectDataForScaling(playHeadTime.toLong(), 0, 0, 0, 0)"))
-    fun setPlayerPlayHeadTime(playHeadTime: Int) {
-        intervalStartTime = playHeadTime.toLong()
-    }
-
-    /**
-     * Legacy method for backward compatibility
-     * @deprecated No longer used in two-phase approach
-     */
-    @Deprecated("Use getCurrentIntervalStartTime() instead")
-    fun getPlayerPlayHeadTime(): Int {
-        return intervalStartTime?.toInt() ?: -1
-    }
 
     /**
      * Phase 1: Data Collection - Called on "playing" or "pulse" events
@@ -194,10 +215,9 @@ class ScalingTracker {
 
         // Calculate scaling metrics using stored dimensions
         val result = ScalingCalculationUtil.calculateScalingMetrics(
-            playerWidth, playerHeight, videoSourceWidth, videoSourceHeight,
-            currentMaxUpscale, currentMaxDownscale,
-            timeDelta, totalPlaybackTime,
-            totalUpscalingTimeWeighted, totalDownscalingTimeWeighted
+            ScalingCalculationUtil.Dimensions(playerWidth, playerHeight, videoSourceWidth, videoSourceHeight),
+            accumulated(),
+            timeDelta,
         )
 
         
@@ -254,43 +274,10 @@ class ScalingTracker {
         storedVideoSourceHeight = null
     }
 
-    /**
-     * Legacy method for backward compatibility
-     * @deprecated Use collectDataForScaling() and calculateScalingForCurrentInterval() for proper behavior
-     */
-    @Deprecated("Use two-phase approach with collectDataForScaling() and calculateScalingForCurrentInterval()")
-    fun processScalingCalculation(
-        playerWidth: Int,
-        playerHeight: Int,
-        videoSourceWidth: Int,
-        videoSourceHeight: Int,
-        timeDelta: Long
-    ): ScalingCalculationUtil.ScalingResult {
-
-        // Single function call - calculates everything!
-        val result = ScalingCalculationUtil.calculateScalingMetrics(
-            playerWidth, playerHeight, videoSourceWidth, videoSourceHeight,
-            currentMaxUpscale, currentMaxDownscale,
-            timeDelta, totalPlaybackTime,
-            totalUpscalingTimeWeighted, totalDownscalingTimeWeighted
-        )
-
-        // Update tracking variables with new values
-        currentMaxUpscale = result.maxUpscalePercentage
-        currentMaxDownscale = result.maxDownscalePercentage
-        totalPlaybackTime = result.totalPlaybackTime
-        totalUpscalingTimeWeighted = result.totalUpscalingTimeWeighted
-        totalDownscalingTimeWeighted = result.totalDownscalingTimeWeighted
-
-        return result
-    }
-
-    // Getters to access current tracking values
-    fun getCurrentMaxUpscale(): Double = currentMaxUpscale
-    fun getCurrentMaxDownscale(): Double = currentMaxDownscale
-    fun getTotalPlaybackTime(): Long = totalPlaybackTime
-    fun getTotalUpscalingTimeWeighted(): Double = totalUpscalingTimeWeighted
-    fun getTotalDownscalingTimeWeighted(): Double = totalDownscalingTimeWeighted
+    private fun accumulated() = ScalingCalculationUtil.Accumulated(
+        currentMaxUpscale, currentMaxDownscale, totalPlaybackTime,
+        totalUpscalingTimeWeighted, totalDownscalingTimeWeighted,
+    )
 
     // Reset all tracking values (useful for new video sessions)
     fun reset() {

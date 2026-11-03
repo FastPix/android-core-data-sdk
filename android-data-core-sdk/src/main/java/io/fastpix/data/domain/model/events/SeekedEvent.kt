@@ -3,8 +3,10 @@ package io.fastpix.data.domain.model.events
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.domain.wallclock.ViewWatchCounter
 import io.fastpix.data.di.DependencyContainer
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 
 @Serializable
@@ -21,6 +23,7 @@ class SeekedEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("vesedu") var viewSeekDuration: Long? = null,
     @SerialName("vemaseti") var viewMaxSeekDuration: Long? = null,
     @SerialName("veseco") var viewSeekCount: String? = null,
@@ -41,6 +44,7 @@ object SeekedEventBuilder {
             ViewWatchCounter.start()
         }
         val base = BaseEventFactory.create(configService)
+        PlaybackTracker.onSeeked()
         eventDataCalculator.onSeekedEvent()
         val playheadTime = playheadTimeOverride ?: base.playheadTime
         val seekDuration = eventDataCalculator.calculateTotalSeekDuration()

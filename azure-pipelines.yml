@@ -1,0 +1,48 @@
+# Docker
+# Build and push an image to Azure Container Registry
+# https://docs.microsoft.com/azure/devops/pipelines/languages/docker
+
+name: $(Rev:r)
+
+trigger:
+  branches:
+    include:
+      - feat/*
+
+resources:
+- repo: self
+
+variables:
+  # Agent VM image name
+  vmImageName: 'ubuntu-latest'
+
+stages:
+- stage: Build
+  displayName: Build and Analyze stage
+  jobs:
+  - job: Build
+    displayName: Build
+    pool:
+      vmImage: $(vmImageName)
+    steps:
+    - task: SonarCloudPrepare@4
+      displayName: 'Prepare SonarQube Analysis'
+      inputs:
+        SonarCloud: 'sdk_sonar'
+        organization: 'fastpix'
+        cliProjectKey: 'FastPix_android-data-core-sdk'
+        projectName: 'android-data-core-sdk'
+        scannerMode: 'CLI'
+        configMode: 'manual'
+        extraProperties: |
+          sonar.qualitygate.wait=true
+          sonar.qualitygate.timeout=300
+
+    # Run the SonarQube analysis after the build step
+    - task: SonarCloudAnalyze@4
+      displayName: 'Run SonarQube Code Analysis'
+
+    - task: SonarCloudPublish@4
+      displayName: 'Publish SonarQube Quality Gate Results'
+      inputs:
+        pollingTimeoutSec: '300'

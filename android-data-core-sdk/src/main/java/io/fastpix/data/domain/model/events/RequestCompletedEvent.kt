@@ -4,6 +4,7 @@ import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.domain.SDKConfiguration
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class RequestCompletedEvent(
@@ -19,12 +20,14 @@ class RequestCompletedEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("rqid") var requestId: String? = null,
     @SerialName("rqur") var requestUrl: String? = null,
     @SerialName("rqty") var requestMethod: String? = null,
     @SerialName("rqrphs") var requestResponseHeaders: String? = null,
     @SerialName("rqhn") var requestHostName: String? = null,
     @SerialName("rqca") var requestCancel: String? = null,
+    @SerialName("vdsoaobi") var audioBitrate: Int? = null,
 ) : BaseEvent
 
 object RequestCompletedEventBuilder {
@@ -50,6 +53,9 @@ object RequestCompletedEventBuilder {
             requestResponseHeaders = bandWidthModel?.requestResponseHeaders.toString(),
             requestHostName = bandWidthModel?.requestHostName,
             requestCancel = bandWidthModel?.requestCancel,
+            // HLS audio is measured from its segments, which load after the first variantChanged
+            // has gone out, so the value also rides each request, as on Web
+            audioBitrate = configService.playerListener.audioBitrate()?.takeIf { it > 0 },
             eventName = "requestCompleted"
         )
     }

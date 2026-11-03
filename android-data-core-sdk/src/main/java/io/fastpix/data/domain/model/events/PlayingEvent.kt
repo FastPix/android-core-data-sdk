@@ -4,8 +4,10 @@ import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.utils.Utils
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.scalingTracker
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class PlayingEvent(
@@ -21,6 +23,7 @@ class PlayingEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("vetitofifr") var videoStartTime: String? = null,
     @SerialName("verbdu") var viewRebufferDuration: String? = null,
     @SerialName("verbfq") var viewBufferFrequency: String? = null,
@@ -32,6 +35,7 @@ class PlayingEvent(
     @SerialName("vdsoht") var videoSourceHeight: String? = null,
     @SerialName("vdsour") var videoSourceUrl: String? = null,
     @SerialName("vdsohn") var videoHostName: String? = null,
+
 ) : BaseEvent
 
 object PlayingEventBuilder {
@@ -45,6 +49,7 @@ object PlayingEventBuilder {
         // during rapid init/clear cycles
         val playerListener = configService.playerListener
         val base = BaseEventFactory.create(configService)
+        PlaybackTracker.onPlaying()
         val playerHeight = playerListener.playerHeight() ?: 0
         val playerWidth = playerListener.playerWidth() ?: 0
         val videoHeight = playerListener.videoSourceHeight() ?: 0
@@ -93,5 +98,4 @@ object PlayingEventBuilder {
             eventName = "playing"
         )
     }
-
 }

@@ -3,8 +3,10 @@ package io.fastpix.data.domain.model.events
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.utils.Utils
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class PlayEvent(
@@ -20,6 +22,7 @@ class PlayEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("vdid") var videoId: String? = null,
     @SerialName("verbdu") var viewRebufferDuration: String? = null,
     @SerialName("verbfq") var viewBufferFrequency: String? = null,
@@ -31,6 +34,7 @@ class PlayEvent(
     @SerialName("rqvdht") var videoHeight: String? = null,
     @SerialName("vdsour") var videoSourceUrl: String? = null,
     @SerialName("vdsohn") var videoHostName: String? = null,
+    @SerialName("vepyco") var viewPlayedCount: Int? = null,
 ) : BaseEvent
 
 
@@ -39,6 +43,7 @@ object PlayEventBuilder {
         val sdkStateService = DependencyContainer.getSDKStateService()
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()
         val base = BaseEventFactory.create(configService)
+        val playedCount = PlaybackTracker.onPlay()
         return PlayEvent(
             workSpaceId = base.workSpaceId,
             viewId = base.viewId,
@@ -70,6 +75,8 @@ object PlayEventBuilder {
                 configService.videoData?.videoSourceUrl ?: configService.playerListener.sourceUrl()
             ),
             eventName = "play"
-        )
+        ).apply {
+            viewPlayedCount = playedCount
+        }
     }
 }

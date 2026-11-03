@@ -2,8 +2,10 @@ package io.fastpix.data.domain.model.events
 
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
+import io.fastpix.data.domain.tracking.AdTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class BufferedEvent(
@@ -19,6 +21,7 @@ class BufferedEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("verbdu") var viewRebufferDuration: String? = null,
     @SerialName("verbfq") var viewBufferFrequency: String? = null,
     @SerialName("verbpg") var viewBufferPercentage: String? = null,
@@ -29,7 +32,8 @@ object BufferedEventBuilder {
     fun build(configService: SDKConfiguration): BufferedEvent {
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()
         val base = BaseEventFactory.create(configService)
-        eventDataCalculator.onBufferedEvent()
+        // An ad rebuffer ending is not a content rebuffer ending
+        if (!AdTracker.onBufferingEnd()) eventDataCalculator.onBufferedEvent()
 
         return BufferedEvent(
             workSpaceId = base.workSpaceId,

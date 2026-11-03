@@ -6,6 +6,7 @@ import io.fastpix.data.scalingTracker
 import io.fastpix.data.utils.Utils
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 
 @Serializable
@@ -22,6 +23,7 @@ class PulseEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("verbfq") var viewBufferFrequency: String? = null,
     @SerialName("verbpg") var viewBufferPercentage: String? = null,
     @SerialName("plwt") var playerWidth: String? = null,
@@ -38,6 +40,7 @@ class PulseEvent(
     @SerialName("vdsour") var videoSourceUrl: String? = null,
     @SerialName("vdsohn") var videoHostName: String? = null,
     @SerialName("vdcn") var videoCDN: String? = null,
+    @SerialName("videor") var viewerDeviceOrientation: String? = null,
 ) : BaseEvent
 
 object PulseEventBuilder {
@@ -49,6 +52,9 @@ object PulseEventBuilder {
         val playerWidth = playerListener.playerWidth() ?: 0
         val videoHeight = playerListener.videoSourceHeight() ?: 0
         val videoWidth = playerListener.videoSourceWidth() ?: 0
+        // Close the stretch played since the last playing or pulse before starting the next one;
+        // starting it alone dropped every stretch but the last from playback time and scaling
+        scalingTracker.calculateScalingForCurrentInterval(currentPlayheadTime.toLong())
         scalingTracker.collectDataForScaling(
             currentPlayheadTime = currentPlayheadTime.toLong(),
             playerWidth = playerWidth,
@@ -66,6 +72,7 @@ object PulseEventBuilder {
             playheadTime = base.playheadTime,
             viewerTimeStamp = base.viewerTimeStamp,
             playerInstanceId = base.playerInstanceId,
+            viewerDeviceOrientation = DependencyContainer.getDeviceInfoUtility().getDeviceOrientation(),
             viewWatchTime = base.viewWatchTime,
             connectionType = base.connectionType,
             isPlayerFullScreen = base.isPlayerFullScreen,
@@ -77,11 +84,11 @@ object PulseEventBuilder {
             videoDuration = playerListener.sourceDuration()?.toString(),
             videoWidth = playerListener.videoSourceWidth()?.toString(),
             videoHeight = playerListener.videoSourceHeight()?.toString(),
-            viewTotalContentPlayBackTime = scalingTracker.getTotalPlaybackTime().toString(),
-            viewMaxUpScalePercentage = scalingTracker.getCurrentMaxUpscale(),
-            viewMaxDownScalePercentage = scalingTracker.getCurrentMaxDownscale(),
-            viewTotalUpScaling = scalingTracker.getTotalUpscalingTimeWeighted(),
-            viewTotalDownScaling = scalingTracker.getTotalDownscalingTimeWeighted(),
+            viewTotalContentPlayBackTime = scalingTracker.totalPlaybackTime.toString(),
+            viewMaxUpScalePercentage = scalingTracker.currentMaxUpscale,
+            viewMaxDownScalePercentage = scalingTracker.currentMaxDownscale,
+            viewTotalUpScaling = scalingTracker.totalUpscalingTimeWeighted,
+            viewTotalDownScaling = scalingTracker.totalDownscalingTimeWeighted,
             videoSourceUrl = configService.videoData?.videoSourceUrl
                 ?: configService.playerListener.sourceUrl(),
             videoHostName = Utils.getDomain(

@@ -21,6 +21,7 @@ class VideoListScreen : AppCompatActivity() {
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
         videoAdapter.passDataToAdapter(dummyData)
         binding.recyclerView.adapter = videoAdapter
+        bindPlaybackOptions()
 
         videoAdapter.onVideoClick = { video ->
             val intent = Intent(this, VideoPlayerActivity::class.java)
@@ -32,6 +33,18 @@ class VideoListScreen : AppCompatActivity() {
         }
     }
 
+    /** Saved as they change; the player applies them to every view it starts */
+    private fun bindPlaybackOptions() {
+        val options = PlaybackTestOptions(this)
+        binding.autoPlaySwitch.isChecked = options.autoPlay
+        binding.startMutedSwitch.isChecked = options.startMuted
+        binding.loopSwitch.isChecked = options.loop
+        binding.controlsSwitch.isChecked = options.controlsOn
+        binding.autoPlaySwitch.setOnCheckedChangeListener { _, checked -> options.autoPlay = checked }
+        binding.startMutedSwitch.setOnCheckedChangeListener { _, checked -> options.startMuted = checked }
+        binding.loopSwitch.setOnCheckedChangeListener { _, checked -> options.loop = checked }
+        binding.controlsSwitch.setOnCheckedChangeListener { _, checked -> options.controlsOn = checked }
+    }
 
     companion object {
         val viewerId = UUID.randomUUID().toString()

@@ -3,8 +3,11 @@ package io.fastpix.data.domain.model.events
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.scalingTracker
+import io.fastpix.data.domain.tracking.AdTracker
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 
 @Serializable
@@ -21,6 +24,7 @@ class BufferingEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("verbdu") var viewRebufferDuration: String? = null,
     @SerialName("verbco") var viewRebufferCount: String? = null,
     @SerialName("verbfq") var viewBufferFrequency: String? = null,
@@ -30,6 +34,7 @@ class BufferingEvent(
     @SerialName("vemadopg") var viewMaxDownScalePercentage: Double? = null,
     @SerialName("vetlug") var viewTotalUpScaling: Double? = null,
     @SerialName("vetldg") var viewTotalDownScaling: Double? = null,
+    @SerialName("velarbstti") var viewLastRebufferStartTime: Long? = null,
 ) : BaseEvent
 
 
@@ -37,7 +42,10 @@ object BufferingEventBuilder {
     fun build(configService: SDKConfiguration): BufferingEvent {
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()
         val base = BaseEventFactory.create(configService)
-        eventDataCalculator.onBufferingEvent()
+        // Buffering during an ad counts toward the ad rebuffer fields, not content rebuffering
+        val duringAd = AdTracker.onBufferingStart()
+        if (!duringAd) eventDataCalculator.onBufferingEvent()
+        val rebufferStartTime = if (duringAd) null else PlaybackTracker.onRebufferStart()
         val playerListener = configService.playerListener
         val currentPlayheadTime = playerListener.playHeadTime() ?: 0
         scalingTracker.calculateScalingForCurrentInterval(currentPlayheadTime.toLong())
@@ -58,12 +66,14 @@ object BufferingEventBuilder {
             viewRebufferCount = eventDataCalculator.calculateRebufferCount(),
             viewBufferFrequency = eventDataCalculator.calculateBufferFrequency(),
             viewBufferPercentage = eventDataCalculator.calculateBufferPercentage(),
-            viewTotalContentPlayBackTime = scalingTracker.getTotalPlaybackTime().toString(),
-            viewMaxUpScalePercentage = scalingTracker.getCurrentMaxUpscale(),
-            viewMaxDownScalePercentage = scalingTracker.getCurrentMaxDownscale(),
-            viewTotalUpScaling = scalingTracker.getTotalUpscalingTimeWeighted(),
-            viewTotalDownScaling = scalingTracker.getTotalDownscalingTimeWeighted(),
+            viewTotalContentPlayBackTime = scalingTracker.totalPlaybackTime.toString(),
+            viewMaxUpScalePercentage = scalingTracker.currentMaxUpscale,
+            viewMaxDownScalePercentage = scalingTracker.currentMaxDownscale,
+            viewTotalUpScaling = scalingTracker.totalUpscalingTimeWeighted,
+            viewTotalDownScaling = scalingTracker.totalDownscalingTimeWeighted,
             eventName = "buffering"
-        )
+        ).apply {
+            viewLastRebufferStartTime = rebufferStartTime
+        }
     }
 }

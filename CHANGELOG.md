@@ -2,6 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.2]
+### Added
+- New analytics parameters, matching the Web SDK: 141 parameters in total (131 sent on Android, 10 Web-only). The full list, with wire keys and the events each one is sent on, is in [PARAMETERS.md](android-data-core-sdk/PARAMETERS.md).
+- `ApplicationDataDetails` (app name and version, page type, content ID, device ID) and `ViewerDataDetails` (plan, plan category, plan status), passed in `SDKConfiguration`.
+- `AdDataDetails` in `SDKConfiguration.adData` for VAST ad details (ad ID, creative ID, advertiser, partner, deal ID, click URL, skip offset, wrapper chain).
+- New `VideoDataDetails` fields: brand, affiliate, creator ID, description, media tags, declared video and audio codec, dynamic range, DRM level and CDN edge PoP.
+- `PlayerDataDetails.playerPoster`.
+- `PlayerListener` methods for player state (mute, volume, playback rate, looping, controls, picture-in-picture, subtitles and their language, audio language, buffer length, program date time), the rendition (audio codec, audio bitrate, dynamic range, rendition name) and `currentAd()`. All have default implementations returning `null`, so existing integrations keep compiling.
+- `ErrorModel.severity` (`ErrorSeverity.FATAL`, `WARNING`, `INFO`), `ErrorModel.isBusinessException`, and `ErrorModel.errorContext`, sent as `player_error_context` on `error`.
+- Playback metrics measured by the SDK: paused time, play count, event count, last rebuffer start time, max playhead position (`view_max_playhead_position`), playback-failed flags, content playing time per rendition, initial rendition (bitrate, FPS, size, codecs, dynamic range), bitrate upshift and downshift counts, and rendition switch time.
+- CMCD: all 18 `request_cmcd_*` fields on `requestCompleted`, `requestFailed` and `requestCanceled`, read from headers or query. Use the `CmcdPayload.from(uri, headers)` helper.
+- Ad tracking that matches the Web SDK, for client-side ads (Google IMA) and HLS interstitials. New ad events: `adResponse`, `adImpression`, `prerollScheduled`, `prerollRequested`. Ad fields are sent on the content events; ad events are not yet sent as their own beacons.
+- Viewer environment: timezone, device orientation (also on `pulse`) and connection speed (`wifi`, `2g`, `3g`, `LTE`, `4g`, `5g`).
+- `isTracking(listener)` on `FastPixDataSDK`.
+
+### Changed
+- `video_source_audio_bitrate` is also sent on `requestCompleted`, as on Web, so it is reported even when no rendition switch happens.
+- A second player's `initialize()` is rejected while one is already tracking.
+- `video_source_stream_protocol` reports `PROGRESSIVE` for `.mp4`, `.webm`, `.ogv`, `.mov` and `.m4v` URLs.
+- Null and blank values are no longer sent; `0` and `false` are.
+- Stored events carry a format version. No Room schema change.
+
+### Fixed
+- `enableLogging = false` did not turn logging off.
+- Sample app: an unknown source duration was sent as `1`; it is now left out.
+
+### Compatibility
+- Source and binary compatible with 1.3.1. Apps compiled against 1.3.1 run unchanged; `BinaryCompatibilityTest` checks this.
+
 ## [1.3.1]
 ### Changed
 - Refactored `BaseEvent` from an abstract class to an interface; all event models updated accordingly.

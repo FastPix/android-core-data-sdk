@@ -3,8 +3,10 @@ package io.fastpix.data.domain.model.events
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.domain.state.SessionService
 import io.fastpix.data.scalingTracker
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 
 @Serializable
@@ -21,6 +23,7 @@ class PauseEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("vemauppg") var viewMaxUpScalePercentage: Double? = null,
     @SerialName("vemadopg") var viewMaxDownScalePercentage: Double? = null,
     @SerialName("vetlug") var viewTotalUpScaling: Double? = null,
@@ -28,6 +31,7 @@ class PauseEvent(
     @SerialName("vetlctpbti") var viewTotalContentPlayBackTime: String? = null,
     @SerialName("plispu") var playerIsPaused: String? = null,
     @SerialName("snepti") var sessionExpiredTime: String? = null,
+
 ) : BaseEvent
 
 object PauseEventBuilder {
@@ -37,6 +41,7 @@ object PauseEventBuilder {
         playheadTimeOverride: Int? = null
     ): PauseEvent {
         val base = BaseEventFactory.create(configService)
+        PlaybackTracker.onPause()
         val playheadTime = playheadTimeOverride ?: base.playheadTime
         val playerListener = configService.playerListener
         val currentPlayheadTime = playheadTimeOverride ?: playerListener.playHeadTime() ?: 0
@@ -53,13 +58,13 @@ object PauseEventBuilder {
             viewWatchTime = base.viewWatchTime,
             connectionType = base.connectionType,
             isPlayerFullScreen = base.isPlayerFullScreen,
-            viewTotalContentPlayBackTime = scalingTracker.getTotalPlaybackTime().toString(),
+            viewTotalContentPlayBackTime = scalingTracker.totalPlaybackTime.toString(),
             playerIsPaused = playerListener.isPause()?.toString(),
             sessionExpiredTime = SessionService.getSessionExpireTime()?.toString(),
-            viewMaxUpScalePercentage = scalingTracker.getCurrentMaxUpscale(),
-            viewMaxDownScalePercentage = scalingTracker.getCurrentMaxDownscale(),
-            viewTotalUpScaling = scalingTracker.getTotalUpscalingTimeWeighted(),
-            viewTotalDownScaling = scalingTracker.getTotalDownscalingTimeWeighted(),
+            viewMaxUpScalePercentage = scalingTracker.currentMaxUpscale,
+            viewMaxDownScalePercentage = scalingTracker.currentMaxDownscale,
+            viewTotalUpScaling = scalingTracker.totalUpscalingTimeWeighted,
+            viewTotalDownScaling = scalingTracker.totalDownscalingTimeWeighted,
             eventName = "pause"
         )
     }

@@ -1,10 +1,12 @@
 package io.fastpix.data.domain.model.events
 
 import io.fastpix.data.domain.SDKConfiguration
+import io.fastpix.data.domain.tracking.RenditionTracker
 import io.fastpix.data.domain.wallclock.ViewWatchCounter
 import io.fastpix.data.utils.Utils
 import io.fastpix.data.di.DependencyContainer
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.json.JsonObject
 
 
 interface BaseEvent {
@@ -43,7 +45,17 @@ interface BaseEvent {
 
     @SerialName("plisfl")
     var isPlayerFullScreen: String?
+
+    /**
+     * Change-tracked player state, flattened into top-level keys on the wire
+     * by [io.fastpix.data.utils.FlattenedEventSerializer]
+     */
+    @SerialName(TRACKED_FIELDS)
+    var trackedFields: JsonObject?
 }
+
+/** Internal holder name for [BaseEvent.trackedFields]; never sent on the wire */
+const val TRACKED_FIELDS = "_trackedFields"
 
 
 data class BaseEventData(
@@ -83,6 +95,7 @@ object BaseEventFactory {
         if (playerObserver.isFullScreen() == true) {
             sdkStateService.updateFullScreenUsed()
         }
+        RenditionTracker.observe(configService)
 
         return BaseEventData(
             workSpaceId = workSpaceId,

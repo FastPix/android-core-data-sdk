@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Optional for FastPix: lets the SDK read the cellular radio type for viewer_connection_speed
+         on Android 11 and older. Without it the SDK falls back to the bandwidth estimate -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -11,18 +15,14 @@
 
         <activity
             android:name="io.fastpix.reel.ReelActivity"
-            android:exported="true">
-
-            <!--<intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>-->
+            android:exported="false">
         </activity>
 
         <activity
             android:name=".ui.main.VideoPlayerActivity"
-            android:configChanges="orientation|screenSize" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:launchMode="singleTask"
+            android:supportsPictureInPicture="true" />
 
 
         <activity

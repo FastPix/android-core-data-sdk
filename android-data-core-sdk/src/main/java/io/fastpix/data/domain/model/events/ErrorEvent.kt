@@ -6,8 +6,10 @@ import io.fastpix.data.utils.Utils
 import io.fastpix.data.sdkBuild.SDKBuildConfig
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.scalingTracker
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class ErrorEvent(
@@ -23,6 +25,7 @@ class ErrorEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("snid") var sessionId: String? = null,
     @SerialName("snst") var sessionStart: String? = null,
     @SerialName("vdsour") var videoSourceUrl: String? = null,
@@ -36,6 +39,7 @@ class ErrorEvent(
     @SerialName("demr") var deviceManufacturer: String? = null,
     @SerialName("demo") var deviceModel: String? = null,
     @SerialName("plvn") var playerVersion: String? = null,
+    @SerialName("plpo") var playerPoster: String? = null,
     @SerialName("plwt") var playerWidth: String? = null,
     @SerialName("plht") var playerHeight: String? = null,
     @SerialName("rqvdwt") var videoWidth: String? = null,
@@ -61,7 +65,7 @@ class ErrorEvent(
     @SerialName("vdctty") var videoContentType: String? = null,
     @SerialName("vdvana") var videoVariant: String? = null,
     @SerialName("plercd") var playerErrorCode: String? = null,
-    @SerialName("plerms") var playerErrorMessage: String? = null,
+    @SerialName("plerms") var playerErrorMessage: String? = null,   
     @SerialName("br") var applicationName: String? = null,
     @SerialName("brvn") var applicationVersion: String? = null,
     @SerialName("vetlctpbti") var viewTotalContentPlayBackTime: String? = null,
@@ -80,6 +84,12 @@ class ErrorEvent(
     @SerialName("cm8") var cm8: String? = null,
     @SerialName("cm9") var cm9: String? = null,
     @SerialName("cm10") var cm10: String? = null,
+    @SerialName("plersy") var playerErrorSeverity: String? = null,
+    @SerialName("plerbuxc") var playerErrorBusinessException: Boolean? = null,
+    @SerialName("plercx") var playerErrorContext: String? = null,
+    @SerialName("vepbfa") var viewPlaybackFailed: Boolean? = null,
+    @SerialName("vepbbuxc") var viewPlaybackBusinessException: Boolean? = null,
+    @SerialName("vespbuxc") var viewStartupBusinessException: Boolean? = null,
 ) : BaseEvent
 
 
@@ -88,6 +98,8 @@ object ErrorEventBuilder {
     fun build(configService: SDKConfiguration): ErrorEvent {
         val deviceInfoUtility = DependencyContainer.getDeviceInfoUtility()
         val base = BaseEventFactory.create(configService)
+        val playerError = configService.playerListener.getPlayerError()
+        val errorOutcome = PlaybackTracker.onError(playerError)
         val playerListener = configService.playerListener
         val currentPlayheadTime = playerListener.playHeadTime() ?: 0
         scalingTracker.calculateScalingForCurrentInterval(currentPlayheadTime.toLong())
@@ -118,6 +130,7 @@ object ErrorEventBuilder {
             deviceManufacturer = deviceInfoUtility.getDeviceManufacturer(),
             deviceModel = deviceInfoUtility.getDeviceModel(),
             playerVersion = configService.playerData?.playerVersion,
+            playerPoster = configService.playerData?.playerPoster,
             playerWidth = playerListener.playerWidth()?.toString(),
             playerHeight = playerListener.playerHeight()?.toString(),
             videoWidth = playerListener.videoSourceWidth()?.toString(),
@@ -148,11 +161,11 @@ object ErrorEventBuilder {
             playerErrorMessage = playerListener.getPlayerError().errorMessage,
             applicationName = deviceInfoUtility.getBrowser(),
             applicationVersion = deviceInfoUtility.getBrowserVersion(),
-            viewTotalContentPlayBackTime = scalingTracker.getTotalPlaybackTime().toString(),
-            viewMaxUpScalePercentage = scalingTracker.getCurrentMaxUpscale(),
-            viewMaxDownScalePercentage = scalingTracker.getCurrentMaxDownscale(),
-            viewTotalUpScaling = scalingTracker.getTotalUpscalingTimeWeighted(),
-            viewTotalDownScaling = scalingTracker.getTotalDownscalingTimeWeighted(),
+            viewTotalContentPlayBackTime = scalingTracker.totalPlaybackTime.toString(),
+            viewMaxUpScalePercentage = scalingTracker.currentMaxUpscale,
+            viewMaxDownScalePercentage = scalingTracker.currentMaxDownscale,
+            viewTotalUpScaling = scalingTracker.totalUpscalingTimeWeighted,
+            viewTotalDownScaling = scalingTracker.totalDownscalingTimeWeighted,
             drmType = configService.videoData?.videoDrmType,
             eventName = "error",
             cm1 = configService.customData?.customField1,
@@ -165,6 +178,13 @@ object ErrorEventBuilder {
             cm8 = configService.customData?.customField8,
             cm9 = configService.customData?.customField9,
             cm10 = configService.customData?.customField10
-        )
+        ).apply {
+            playerErrorSeverity = playerError.severity?.wireValue
+            playerErrorBusinessException = playerError.isBusinessException
+            playerErrorContext = playerError.errorContext?.takeIf { it.isNotBlank() }
+            viewPlaybackFailed = errorOutcome.playbackFailed
+            viewPlaybackBusinessException = errorOutcome.playbackBusinessException
+            viewStartupBusinessException = errorOutcome.startupBusinessException
+        }
     }
 }

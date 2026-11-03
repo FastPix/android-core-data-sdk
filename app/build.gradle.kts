@@ -53,6 +53,7 @@ dependencies {
     api(libs.exoplayer.ui)
     api(libs.exoplayer.common)
     api(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.exoplayer.ima)
 
     // Mux
     implementation("com.mux.stats.sdk.muxstats:data-media3-at_1_1:1.11.1")

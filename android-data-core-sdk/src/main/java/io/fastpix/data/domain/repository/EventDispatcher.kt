@@ -4,11 +4,16 @@ import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.domain.model.EventRequest
 import io.fastpix.data.domain.model.Metadata
 import io.fastpix.data.domain.model.events.BaseEvent
+import io.fastpix.data.storage.EventStore
 import io.fastpix.data.pipeline.EventQueue
+import io.fastpix.data.storage.SessionEntity
 import io.fastpix.data.storage.SessionStatus
 import io.fastpix.data.utils.Logger
 import io.fastpix.data.utils.NetworkTracker
 import io.fastpix.data.work.EventUploadScheduler
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,11 +83,24 @@ class EventDispatcher(
         return true
     }
 
+    /** Callbacks that run once an event has been written to the Room event store, by event identity */
+    private val persistCallbacks = java.util.IdentityHashMap<BaseEvent, () -> Unit>()
+
     /**
-     * Same as [enqueue]. Kept for API compatibility with existing SDK code.
+     * Same as [enqueue]. [onPersisted] runs after the event is written to Room, on the pipeline's
+     * thread; it never runs for an event that is rejected or whose write fails.
      */
-    fun dispatchEvent(eventData: BaseEvent): Boolean {
-        return enqueue(eventData)
+    fun dispatchEvent(eventData: BaseEvent, onPersisted: (() -> Unit)? = null): Boolean {
+        if (onPersisted != null) synchronized(persistCallbacks) { persistCallbacks[eventData] = onPersisted }
+        val accepted = enqueue(eventData)
+        if (!accepted && onPersisted != null) synchronized(persistCallbacks) { persistCallbacks.remove(eventData) }
+        return accepted
+    }
+
+    private suspend fun persist(eventStore: EventStore, event: BaseEvent) {
+        val persisted = eventStore.onNewEvent(event)
+        val callback = synchronized(persistCallbacks) { persistCallbacks.remove(event) }
+        if (persisted) callback?.invoke()
     }
 
     private fun startNetworkMonitoring() {
@@ -106,10 +124,15 @@ class EventDispatcher(
                 try {
                     val eventStore = DependencyContainer.getEventStore()
 
-                    val drained = mutableListOf<BaseEvent>()
-                    eventQueue.drainTo(drained, DRAIN_CHUNK_SIZE)
+                    // Not cancellable: events taken off the queue are always written, or a shutdown
+                    // landing mid-write would lose them (they are no longer in the queue to drain)
+                    val drained = withContext(NonCancellable) {
+                        mutableListOf<BaseEvent>().also { drained ->
+                            eventQueue.drainTo(drained, DRAIN_CHUNK_SIZE)
+                            drained.forEach { persist(eventStore, it) }
+                        }
+                    }
                     if (drained.isNotEmpty()) {
-                        drained.forEach { eventStore.onNewEvent(it) }
                         Logger.log(TAG, "${Logger.EVENT_BATCHED}: ${drained.size} events")
                         EventUploadScheduler.schedule(context)
                     }
@@ -143,49 +166,55 @@ class EventDispatcher(
 
     private suspend fun uploadPendingEvents() {
         val eventStore = DependencyContainer.getEventStore()
-        val sessions = eventStore.getAllSessions()
-        if (sessions.isEmpty()) return
-
-        for (session in sessions) {
+        for (session in eventStore.getAllSessions()) {
             if (isShuttingDown.get()) return
-            while (true) {
-                val events = eventStore.loadSessionEvents(session.sessionId, UPLOAD_BATCH_SIZE)
-                if (events.isEmpty()) {
-                    if (session.status == SessionStatus.COMPLETED) {
-                        eventStore.deleteSessionIfEmpty(session.sessionId)
-                    }
-                    break
-                }
-
-                val request = EventRequest(
-                    metadata = Metadata(transmission_timestamp = System.currentTimeMillis()),
-                    events = events.map { it.second }
-                )
-                Logger.log(
-                    TAG,
-                    "PERIODIC_UPLOAD: sessionId=${session.sessionId} batchSize=${events.size}"
-                )
-
-                val response = eventApiService.sendEvents(request)
-                if (!response.isSuccessful) {
-                    Logger.logWarning(
-                        TAG,
-                        "PERIODIC_UPLOAD_FAILED: sessionId=${session.sessionId} code=${response.code()}"
-                    )
-                    return
-                }
-
-                eventStore.deleteUploadedEvents(events.map { it.first })
-                Logger.log(
-                    TAG,
-                    "PERIODIC_UPLOAD_SUCCESS: sessionId=${session.sessionId} uploaded=${events.size}"
-                )
-            }
+            // A failed batch stops this round; its events stay stored for the next one
+            if (!uploadSession(eventStore, session)) return
         }
     }
 
     /**
-     * Flush in-memory queue, persist remaining events, send final batches, then shut down.
+     * Uploads every stored event of one view, in batches that each hold that view only, and
+     * deletes each batch once accepted. Returns false at the first batch the backend rejects
+     */
+    private suspend fun uploadSession(eventStore: EventStore, session: SessionEntity): Boolean {
+        while (true) {
+            val events = eventStore.loadSessionEvents(session.sessionId, UPLOAD_BATCH_SIZE)
+            if (events.isEmpty()) {
+                if (session.status == SessionStatus.COMPLETED) {
+                    eventStore.deleteSessionIfEmpty(session.sessionId)
+                }
+                return true
+            }
+
+            val request = EventRequest(
+                metadata = Metadata(transmissionTimestamp = System.currentTimeMillis()),
+                events = events.map { it.second }
+            )
+            Logger.log(
+                TAG,
+                "PERIODIC_UPLOAD: sessionId=${session.sessionId} batchSize=${events.size}"
+            )
+
+            val response = eventApiService.sendEvents(request)
+            if (!response.isSuccessful) {
+                Logger.logWarning(
+                    TAG,
+                    "PERIODIC_UPLOAD_FAILED: sessionId=${session.sessionId} code=${response.code()}"
+                )
+                return false
+            }
+
+            eventStore.deleteUploadedEvents(events.map { it.first })
+            Logger.log(
+                TAG,
+                "PERIODIC_UPLOAD_SUCCESS: sessionId=${session.sessionId} uploaded=${events.size}"
+            )
+        }
+    }
+
+    /**
+     * Flush in-memory queue, persist remaining events, then shut down; the upload worker sends them.
      * Blocks until shutdown is complete. Must not be called concurrently with [enqueue].
      */
     fun flushAndShutdown() {
@@ -193,20 +222,17 @@ class EventDispatcher(
         Logger.log(TAG, "${Logger.SDK_RELEASE_STARTED}: flushing and shutting down")
         runBlocking(Dispatchers.IO) {
             uploadJob?.cancel()
-            pipelineJob?.cancel()
+            // Waits for a write in progress, so nothing the pipeline already took is lost
+            pipelineJob?.cancelAndJoin()
 
             eventQueue.close()
             val remaining = mutableListOf<BaseEvent>()
             eventQueue.drainAllTo(remaining)
             val eventStore = DependencyContainer.getEventStore()
-            remaining.forEach { eventStore.onNewEvent(it) }
+            remaining.forEach { persist(eventStore, it) }
 
-            try {
-                uploadPendingEvents()
-            } catch (e: Exception) {
-                Logger.logError(TAG, "Final upload attempt failed", e)
-            }
-
+            // No upload here: the worker scheduled below uploads every stored view, one viewId
+            // per request, and survives the process being killed during release
             eventStore.markActiveSessionsCompleted()
             EventUploadScheduler.schedule(context)
             analyticsJob.cancel()

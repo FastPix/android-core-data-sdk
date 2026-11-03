@@ -27,6 +27,8 @@ import io.mockk.verify
 import io.mockk.slot
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Before
@@ -108,7 +110,7 @@ class FastPixDataSDKTest {
         mockkObject(PlayEventBuilder)
         every { PlayEventBuilder.build(any()) } returns mockPlayEvent
 
-        every { dispatcher.dispatchEvent(any()) } returns true
+        every { dispatcher.dispatchEvent(any(), any()) } returns true
 
         injectPrivateField(sdk, "lifecycleState", AtomicReference(SdkLifecycleState.INITIALIZED))
         injectPrivateField(sdk, "configuration", config)
@@ -121,13 +123,24 @@ class FastPixDataSDKTest {
         unmockkAll()
     }
 
+    // -- One tracked player at a time --
+
+    @Test
+    fun `a second player is not tracked while a view is active`() {
+        val secondPlayer = mockk<PlayerListener>(relaxed = true)
+        sdk.initialize(config.copy(playerListener = secondPlayer), mockk(relaxed = true))
+
+        assertTrue(sdk.isTracking(stubPlayerListener))
+        assertFalse(sdk.isTracking(secondPlayer))
+    }
+
     // -- Duplicate viewBegin guard tests --
 
     @Test
     fun `viewBegin dispatches successfully on first call`() {
         sdk.dispatchEvent(PlayerEventType.viewBegin)
 
-        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent) }
+        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent, any()) }
     }
 
     @Test
@@ -135,7 +148,7 @@ class FastPixDataSDKTest {
         sdk.dispatchEvent(PlayerEventType.viewBegin)
         sdk.dispatchEvent(PlayerEventType.viewBegin)
 
-        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent) }
+        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent, any()) }
     }
 
     @Test
@@ -144,7 +157,7 @@ class FastPixDataSDKTest {
         sdk.dispatchEvent(PlayerEventType.viewBegin)
         sdk.dispatchEvent(PlayerEventType.viewBegin)
 
-        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent) }
+        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent, any()) }
     }
 
     @Test
@@ -179,8 +192,8 @@ class FastPixDataSDKTest {
 
         sdk.dispatchEvent(PlayerEventType.play)
 
-        verify(atLeast = 1) { dispatcher.dispatchEvent(mockPlayerReadyEvent) }
-        verify(atLeast = 1) { dispatcher.dispatchEvent(mockViewBeginEvent) }
+        verify(atLeast = 1) { dispatcher.dispatchEvent(mockPlayerReadyEvent, any()) }
+        verify(atLeast = 1) { dispatcher.dispatchEvent(mockViewBeginEvent, any()) }
     }
 
     @Test
@@ -191,7 +204,7 @@ class FastPixDataSDKTest {
 
         sdk.dispatchEvent(PlayerEventType.play)
 
-        verify(atLeast = 1) { dispatcher.dispatchEvent(mockPlayEvent) }
+        verify(atLeast = 1) { dispatcher.dispatchEvent(mockPlayEvent, any()) }
     }
 
     @Test
@@ -244,14 +257,23 @@ class FastPixDataSDKTest {
 
     @Test
     fun `full scenario - multiple player inits without release only send one viewBegin`() {
-        // Simulates creating multiple FastPixBaseMedia3Player instances
-        // without releasing the previous one -- they all call dispatchEvent(viewBegin)
-        // on the same SDK instance
-        sdk.dispatchEvent(PlayerEventType.viewBegin) // Player A init
-        sdk.dispatchEvent(PlayerEventType.viewBegin) // Player B init (no release of A)
-        sdk.dispatchEvent(PlayerEventType.viewBegin) // Player C init (no release of B)
+        // Players A, B and C each initialize the SDK and dispatch viewBegin, as
+        // FastPixBaseMedia3Player does, and none of them releases the one before
+        val playerB = mockk<PlayerListener>(relaxed = true)
+        val playerC = mockk<PlayerListener>(relaxed = true)
+        val viewId = sdkStateService.sdkState.value.viewId
 
-        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent) }
+        listOf(stubPlayerListener, playerB, playerC).forEach { player ->
+            sdk.initialize(config.copy(playerListener = player), mockk(relaxed = true))
+            sdk.dispatchEvent(PlayerEventType.viewBegin)
+        }
+
+        // One view, owned by the first player; the later ones are rejected, not tracked
+        verify(exactly = 1) { dispatcher.dispatchEvent(mockViewBeginEvent, any()) }
+        assertEquals(viewId, sdkStateService.sdkState.value.viewId)
+        assertTrue(sdk.isTracking(stubPlayerListener))
+        assertFalse(sdk.isTracking(playerB))
+        assertFalse(sdk.isTracking(playerC))
     }
 
     private fun injectPrivateField(target: Any, fieldName: String, value: Any?) {

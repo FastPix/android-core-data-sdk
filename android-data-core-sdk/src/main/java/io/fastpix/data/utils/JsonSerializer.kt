@@ -1,5 +1,6 @@
 package io.fastpix.data.utils
 
+import io.fastpix.data.domain.model.events.AdEvent
 import io.fastpix.data.domain.model.events.BaseEvent
 import io.fastpix.data.domain.model.events.BufferedEvent
 import io.fastpix.data.domain.model.events.BufferingEvent
@@ -32,23 +33,24 @@ import kotlinx.serialization.modules.subclass
 object JsonSerializer {
     private val eventSerializersModule = SerializersModule {
         polymorphic(BaseEvent::class) {
-            subclass(PlayEvent::class)
-            subclass(PlayingEvent::class)
-            subclass(PauseEvent::class)
-            subclass(EndedEvent::class)
-            subclass(PulseEvent::class)
-            subclass(SeekedEvent::class)
-            subclass(SeekingEvent::class)
-            subclass(BufferedEvent::class)
-            subclass(BufferingEvent::class)
-            subclass(ErrorEvent::class)
-            subclass(PlayerReadyEvent::class)
-            subclass(ViewBeginEvent::class)
-            subclass(ViewCompletedEvent::class)
-            subclass(VariantChangedEvent::class)
-            subclass(RequestCompletedEvent::class)
-            subclass(RequestFailedEvent::class)
-            subclass(RequestCancelledEvent::class)
+            subclass(PlayEvent::class, FlattenedEventSerializer(PlayEvent.serializer()))
+            subclass(PlayingEvent::class, FlattenedEventSerializer(PlayingEvent.serializer()))
+            subclass(PauseEvent::class, FlattenedEventSerializer(PauseEvent.serializer()))
+            subclass(EndedEvent::class, FlattenedEventSerializer(EndedEvent.serializer()))
+            subclass(PulseEvent::class, FlattenedEventSerializer(PulseEvent.serializer()))
+            subclass(SeekedEvent::class, FlattenedEventSerializer(SeekedEvent.serializer()))
+            subclass(SeekingEvent::class, FlattenedEventSerializer(SeekingEvent.serializer()))
+            subclass(BufferedEvent::class, FlattenedEventSerializer(BufferedEvent.serializer()))
+            subclass(BufferingEvent::class, FlattenedEventSerializer(BufferingEvent.serializer()))
+            subclass(ErrorEvent::class, FlattenedEventSerializer(ErrorEvent.serializer()))
+            subclass(PlayerReadyEvent::class, FlattenedEventSerializer(PlayerReadyEvent.serializer()))
+            subclass(ViewBeginEvent::class, FlattenedEventSerializer(ViewBeginEvent.serializer()))
+            subclass(ViewCompletedEvent::class, FlattenedEventSerializer(ViewCompletedEvent.serializer()))
+            subclass(VariantChangedEvent::class, FlattenedEventSerializer(VariantChangedEvent.serializer()))
+            subclass(RequestCompletedEvent::class, FlattenedEventSerializer(RequestCompletedEvent.serializer()))
+            subclass(RequestFailedEvent::class, FlattenedEventSerializer(RequestFailedEvent.serializer()))
+            subclass(RequestCancelledEvent::class, FlattenedEventSerializer(RequestCancelledEvent.serializer()))
+            subclass(AdEvent::class, FlattenedEventSerializer(AdEvent.serializer()))
         }
     }
 

@@ -2,8 +2,10 @@ package io.fastpix.data.domain.model.events
 
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
+import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 
 @Serializable
@@ -19,6 +21,7 @@ class EndedEvent(
     @SerialName("vewati") override var viewWatchTime: String? = null,
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("vectpbti") var videoContentPlaybackTime: String? = null,
     @SerialName("vetlctpbti") var viewTotalContentPlayBackTime: String? = null,
@@ -36,6 +39,7 @@ object EndedEventBuilder {
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()
         val sdkState = sdkStateService.sdkState.value
         val base = BaseEventFactory.create(configService)
+        PlaybackTracker.onEnded()
         val playheadTime = playheadTimeOverride ?: base.playheadTime
         return EndedEvent(
             workSpaceId = base.workSpaceId,

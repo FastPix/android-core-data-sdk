@@ -4,6 +4,7 @@ import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class PlayerReadyEvent(
@@ -19,6 +20,7 @@ class PlayerReadyEvent(
     @SerialName("vicity") override val connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("plitti") val playerInitTime: String? = null,
     @SerialName("plwt") val playerWidth: Int? = null,
     @SerialName("plht") val playerHeight: Int? = null,

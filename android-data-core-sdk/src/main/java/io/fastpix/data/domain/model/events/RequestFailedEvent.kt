@@ -4,6 +4,7 @@ import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 class RequestFailedEvent(
@@ -19,6 +20,7 @@ class RequestFailedEvent(
     @SerialName("vicity") override var connectionType: String? = null,
     @SerialName("evna") override var eventName: String? = null,
     @SerialName("plisfl") override var isPlayerFullScreen: String? = null,
+    @SerialName(TRACKED_FIELDS) override var trackedFields: JsonObject? = null,
     @SerialName("rqid") var requestId: String? = null,
     @SerialName("rqur") var requestUrl: String? = null,
     @SerialName("rqty") var requestMethod: String? = null,

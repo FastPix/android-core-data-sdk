@@ -1,17 +1,25 @@
 package io.fastpix.data.exo
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.util.Log
 import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.AdPlaybackState
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader
+import androidx.media3.exoplayer.hls.HlsManifest
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
@@ -19,6 +27,7 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.ui.PlayerView
 import io.fastpix.app.ui.sdk.FastPixMedia3LibraryInfo
 import io.fastpix.app.ui.sdk.validTransitions
 import io.fastpix.data.FastPixAnalytics
@@ -26,11 +35,21 @@ import io.fastpix.data.FastPixDataSDK
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.domain.enums.PlayerEventType
 import io.fastpix.data.domain.listeners.PlayerListener
+import com.google.ads.interactivemedia.v3.api.Ad
+import com.google.ads.interactivemedia.v3.api.AdErrorEvent
+import io.fastpix.data.domain.model.AdDataDetails
+import io.fastpix.data.domain.model.AdModel
+import io.fastpix.data.domain.model.ApplicationDataDetails
 import io.fastpix.data.domain.model.BandwidthModel
+import io.fastpix.data.domain.model.ErrorSeverity
+import io.fastpix.data.domain.model.ViewerDataDetails
+import com.google.ads.interactivemedia.v3.api.AdEvent as ImaAdEvent
 import io.fastpix.data.domain.model.CustomDataDetails
 import io.fastpix.data.domain.model.ErrorModel
 import io.fastpix.data.domain.model.PlayerDataDetails
 import io.fastpix.data.domain.model.VideoDataDetails
+import io.fastpix.data.utils.CmcdPayload
+import io.fastpix.data.utils.RenditionName
 import io.fastpix.data.utils.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +68,7 @@ import kotlin.math.ceil
  * This wrapper provides a seamless integration between ExoPlayer and FastPix analytics
  */
 @UnstableApi
-class FastPixBaseMedia3Player(
+class  FastPixBaseMedia3Player(
     val context: Context,
     val playerView: View,
     private val exoPlayer: ExoPlayer,
@@ -59,6 +78,22 @@ class FastPixBaseMedia3Player(
     private val playerDataDetails: PlayerDataDetails? = null,
     private val videoDataDetails: VideoDataDetails? = null,
     private val customDataDetails: CustomDataDetails? = null,
+    private val applicationDataDetails: ApplicationDataDetails? = null,
+    private val viewerDataDetails: ViewerDataDetails? = null,
+    /** The view's ad details from the app's ad server or VAST, sent on viewBegin and viewCompleted */
+    private val adDataDetails: AdDataDetails? = null,
+    /**
+     * Classifies a player error for the app: true for a business rule (geo-block, entitlement),
+     * false for a technical fault, null when the app can't tell. Null classifier = unclassified
+     */
+    private val errorClassifier: ((PlaybackException) -> Boolean?)? = null,
+    /**
+     * Whether the app's player controls are enabled. Needed when the app draws its own controls
+     * (PlayerView use_controller = false); without it a custom UI reports nothing rather than false
+     */
+    private val controlsEnabled: (() -> Boolean?)? = null,
+    /** Whether the app starts playback on its own (playWhenReady at load); null when unknown */
+    private val autoPlay: Boolean? = null,
 ) : PlayerListener {
 
     private val TAG = "FastPixBaseMedia3Player"
@@ -82,6 +117,15 @@ class FastPixBaseMedia3Player(
     private var currentTimelineWindow: Timeline.Window = Timeline.Window()
 
     private var frameRate: Int? = null
+    private var declaredFrameRate: Double? = null
+    /** The content's own formats, kept so rendition fields never describe an ad playing at the time */
+    private var contentVideoFormat: Format? = null
+    private var contentAudioFormat: Format? = null
+    /** Content's rendition arrived during an ad; its variantChanged waits for content to resume */
+    private var variantChangeAfterAd = false
+
+    /** Bitrate of the last audio-only segment, for audio tracks that declare none */
+    private var measuredAudioBitrate: Int? = null
     private var codec: String? = null
     private var bitRate: String? = null
     private var mimeType: String? = null
@@ -90,6 +134,8 @@ class FastPixBaseMedia3Player(
     private var videoSourceHeight: Int? = null
     private var errorCode: String? = null
     private var errorMessage: String? = null
+    private var errorContext: String? = null
+    private var errorIsBusinessException: Boolean? = null
     private var playerCodec: String? = null
     private var isBuffering = false
     private var videoSourceUrl: String? = null
@@ -97,6 +143,25 @@ class FastPixBaseMedia3Player(
     private var isSeeking = false
     private var isEnded = false
     private var isVideoPlaying = false
+
+    // Ad tracking. Breaks and ads are read from the player's ad playback state, so IMA and HLS
+    // interstitials are measured the same way; IMA adds its VAST metadata on top
+    private var currentImaAd: Ad? = null
+    private var adTagUrl: String? = null
+    /** Ad group and index being played, or null during content */
+    private var currentAdSlot: Pair<Int, Int>? = null
+    private var lastDiscontinuityReason: Int? = null
+    private var prerollScheduledSignalled = false
+    /** HLS interstitial ID to the asset list or asset it requests */
+    private val interstitialUris = mutableMapOf<String, String>()
+
+    /** Each interstitial's X-AD-SYSTEM, when the SSAI vendor writes one on its DATERANGE, by id */
+    private val interstitialAdSystems = mutableMapOf<String, String>()
+    /** The ad of the ad event being dispatched; read by currentAd() for the duration of that dispatch */
+    private var dispatchingAd: AdModel? = null
+
+    /** CMCD of the request whose event is being dispatched; set only for the duration of that dispatch */
+    private var currentCmcdPayload: String? = null
 
     init {
         initializeFastPixSDK()
@@ -119,12 +184,22 @@ class FastPixBaseMedia3Player(
             playerListener = this,
             enableLogging = enableLogging,
             customData = customDataDetails,
+            applicationData = applicationDataDetails,
+            viewerData = viewerDataDetails,
+            adData = adDataDetails,
         )
         FastPixAnalytics.initialize(sdkConfiguration, context)
-        fastPixDataSDK = FastPixAnalytics.getSDK()
+        // The SDK tracks one player at a time: if another player is already tracked, this one stays
+        // untracked, sends nothing, and never releases the other player's view
+        fastPixDataSDK = FastPixAnalytics.getSDK()?.takeIf { it.isTracking(this) }
+        if (fastPixDataSDK == null) {
+            Logger.logWarning(TAG, "Another player is already tracked; this player is not tracked")
+            return
+        }
         dispatchViewBegin()
         dispatchPlayerReadyEvent()
-        dispatchPlayEvent()
+        // With autoplay off, play waits for the viewer to press play (onIsPlayingChanged)
+        if (exoPlayer.playWhenReady) dispatchPlayEvent()
     }
 
     private fun dispatchViewBegin() {
@@ -184,10 +259,35 @@ class FastPixBaseMedia3Player(
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?
             ) {
-                bitRate = format.bitrate.takeIf { it > 0 }.toString()
+                // Ad media formats are not content renditions. Decided by the period the format
+                // belongs to, not the player's position: the next period's format is read ahead,
+                // so content's first format arrives while the player is still in the preroll
+                if (eventTime.mediaPeriodId?.isAd == true) return
+                contentVideoFormat = format
+                val previousBitrate = bitRate?.toIntOrNull()
+                val newBitrate = format.bitrate.takeIf { it > 0 }
+                if (newBitrate != null) bitRate = newBitrate.toString()
+                codec = format.codecs ?: codec
                 frameRate = format.frameRate.takeIf { it > 0 }?.toInt()
+                declaredFrameRate = format.frameRate.takeIf { it > 0 }?.toDouble()
                 videoSourceWidth = format.width
                 videoSourceHeight = format.height
+                // The first rendition and every switch after it, as Web does, so the rendition fields
+                // (name, audio codec and bitrate, dynamic range) are sent even when playback never
+                // switches. The SDK reports no shift for the first one: there is nothing to shift from
+                if (newBitrate != null && newBitrate != previousBitrate) {
+                    // Read ahead while an ad still plays: sent once content is on screen, so its
+                    // audio fields describe the content too
+                    if (exoPlayer.isPlayingAd) variantChangeAfterAd = true else dispatchVariantChangeEvent()
+                }
+            }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?
+            ) {
+                if (eventTime.mediaPeriodId?.isAd != true) contentAudioFormat = format
             }
 
             // Chunk downloading monitoring methods
@@ -237,6 +337,11 @@ class FastPixBaseMedia3Player(
                 loadEventInfo: LoadEventInfo,
                 mediaLoadData: MediaLoadData
             ) {
+                // Ad segments are loaded ahead of the break too; only content segments count
+                if (eventTime.mediaPeriodId?.isAd != true) {
+                    measureAudioBitrate(loadEventInfo, mediaLoadData)
+                    captureCdnEdgePop(loadEventInfo, mediaLoadData)
+                }
                 try {
                     var segmentMimeType = "unknown"
                     if (mediaLoadData.trackFormat != null) {
@@ -248,6 +353,7 @@ class FastPixBaseMedia3Player(
                     val fullUri = loadEventInfo.uri.toString()
                     val hostWithScheme = "https://${loadEventInfo.uri.host}"
                     val encodedPath = fullUri.removePrefix(hostWithScheme)
+                    currentCmcdPayload = cmcdPayload(loadEventInfo)
                     bandwidthDispatcher.onLoadCompleted(
                         loadEventInfo.loadTaskId,
                         encodedPath,
@@ -260,6 +366,8 @@ class FastPixBaseMedia3Player(
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Error handling load completed: ${e.message}")
+                } finally {
+                    currentCmcdPayload = null
                 }
             }
 
@@ -274,6 +382,7 @@ class FastPixBaseMedia3Player(
                         val host = loadEventInfo.uri.host
                         val hostWithScheme = "https://${host}"
                         val encodedPath = fullUri.removePrefix(hostWithScheme)
+                        currentCmcdPayload = cmcdPayload(loadEventInfo)
                         bandwidthDispatcher.onLoadCanceled(
                             loadEventInfo.loadTaskId,
                             encodedPath,
@@ -282,6 +391,8 @@ class FastPixBaseMedia3Player(
                         )
                     } catch (e: Exception) {
                         Log.e(TAG, "Error handling load canceled: ${e.message}")
+                    } finally {
+                        currentCmcdPayload = null
                     }
                 }
             }
@@ -297,6 +408,7 @@ class FastPixBaseMedia3Player(
                     val fullUri = loadEventInfo.uri.toString()
                     val hostWithScheme = "https://${loadEventInfo.uri.host}"
                     val encodedPath = fullUri.removePrefix(hostWithScheme)
+                    currentCmcdPayload = cmcdPayload(loadEventInfo)
                     bandwidthDispatcher.onLoadError(
                         loadEventInfo.loadTaskId,
                         encodedPath,
@@ -304,15 +416,19 @@ class FastPixBaseMedia3Player(
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Error handling load error: ${e.message}")
+                } finally {
+                    currentCmcdPayload = null
                 }
             }
         })
 
-
-
         exoPlayer.addListener(object : Player.Listener {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                measuredAudioBitrate = null
+                contentVideoFormat = null
+                contentAudioFormat = null
+                variantChangeAfterAd = false
                 if (videoSourceUrl != null) {
                     mediaItem?.localConfiguration?.uri?.let {
                         videoSourceUrl = it.toString()
@@ -321,6 +437,8 @@ class FastPixBaseMedia3Player(
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                signalPrerollScheduled()
+                syncAdState()
                 if (videoSourceUrl != null) {
                     exoPlayer.currentMediaItem?.localConfiguration?.uri?.let {
                         videoSourceUrl = it.toString()
@@ -333,12 +451,12 @@ class FastPixBaseMedia3Player(
                 if (videoSize.height > 0 && videoSize.width > 0) {
                     videoSourceWidth = videoSize.width
                     videoSourceHeight = videoSize.height
-                    dispatchVariantChangeEvent()
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 super.onPlaybackStateChanged(playbackState)
+                syncAdState()
 
                 when (playbackState) {
                     Player.STATE_READY -> {
@@ -378,11 +496,11 @@ class FastPixBaseMedia3Player(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 super.onPlayWhenReadyChanged(playWhenReady, reason)
+                syncAdState()
                 if (!playWhenReady) {
                     dispatchPauseEvent()
                 }
             }
-
 
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
@@ -390,17 +508,20 @@ class FastPixBaseMedia3Player(
                 reason: Int
             ) {
                 super.onPositionDiscontinuity(oldPosition, newPosition, reason)
+                lastDiscontinuityReason = reason
+                syncAdState()
                 if (!isSeeking && reason == Player.DISCONTINUITY_REASON_SEEK) {
                     isSeeking = true
                     val currentSeekPosition = oldPosition.positionMs.toInt()
-                    if (isVideoPlaying) {
-                        dispatchPauseEvent(currentSeekPosition)
-                    }
+                    // A seek is not a pause: dispatch seeking only, so paused time stays accurate
                     dispatchSeekingEvent(currentSeekPosition)
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // Play, pause and buffering inside an ad break are sent as usual; the SDK marks
+                // them as ad time, and a playing inside the break is the ad's impression
+                syncAdState()
                 if (isPlaying) {
                     isVideoPlaying = true
                     if (currentEventState != PlayerEvent.SEEKED) {
@@ -421,6 +542,17 @@ class FastPixBaseMedia3Player(
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                // The ad reached the screen, for ads that start without a playing event of their own.
+                // Between two ads of a pod the next ad's first frame is reported before the other
+                // callbacks, so the ad position is brought up to date first: adPlay before the impression
+                syncAdState()
+                if (exoPlayer.isPlayingAd) dispatchAdEvent(PlayerEventType.adImpression, currentAdSlot?.let(::adModel))
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                syncAdState()
+            }
 
             override fun onTracksChanged(tracks: Tracks) {
                 super.onTracksChanged(tracks)
@@ -569,6 +701,16 @@ class FastPixBaseMedia3Player(
         }
     }
 
+    /** player_error_context: the Media3 error name, its cause chain and the failing URL, one per line as on Web */
+    private fun describeError(error: PlaybackException): String = buildList {
+        add("error code: ${error.errorCodeName}")
+        error.message?.let { add("error message: $it") }
+        generateSequence(error.cause) { it.cause }.take(5).forEach { cause ->
+            add("cause: ${cause.javaClass.simpleName}" + (cause.message?.let { ": $it" } ?: ""))
+        }
+        (error.cause as? HttpDataSource.HttpDataSourceException)?.let { add("url: ${it.dataSpec.uri}") }
+    }.joinToString("\n")
+
     private fun dispatchErrorEvent(error: PlaybackException) {
         if (isReleased || fastPixDataSDK?.isInitialized() == false) return
         if (transitionToEvent(PlayerEvent.ERROR)) {
@@ -578,6 +720,8 @@ class FastPixBaseMedia3Player(
             cancelPulseEvent()
             errorCode = error.errorCode.toString()
             errorMessage = "${error.cause}"
+            errorContext = describeError(error)
+            errorIsBusinessException = errorClassifier?.invoke(error)
             fastPixDataSDK?.dispatchEvent(PlayerEventType.error)
         }
     }
@@ -591,7 +735,6 @@ class FastPixBaseMedia3Player(
             dispatchVariantChangeEvent()
         }
     }
-
 
     override fun playerHeight(): Int? {
         val density = context.resources.displayMetrics.density
@@ -611,7 +754,12 @@ class FastPixBaseMedia3Player(
 
     override fun videoSourceHeight(): Int? = videoSourceHeight
 
-    override fun playHeadTime(): Int? = exoPlayer.currentPosition.toInt()
+    /**
+     * The content playhead. During an ad, currentPosition is the position inside the ad, which
+     * content metrics (playback time, seeks, scaling) would read as content jumping around;
+     * contentPosition holds the content position where the break interrupts it
+     */
+    override fun playHeadTime(): Int? = exoPlayer.contentPosition.toInt()
 
     override fun mimeType(): String? =
         mimeType ?: exoPlayer.currentMediaItem?.localConfiguration?.mimeType
@@ -622,11 +770,15 @@ class FastPixBaseMedia3Player(
 
     override fun sourceAdvertiseFrameRate(): Int? = frameRate
 
-    override fun sourceDuration(): Int? = exoPlayer.duration.toInt()
+    override fun declaredFrameRate(): Double? = declaredFrameRate
+
+    /** Null until the source has a known duration (C.TIME_UNSET would narrow to 1) */
+    override fun sourceDuration(): Int? =
+        exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.toInt()
 
     override fun isPause(): Boolean? = !exoPlayer.isPlaying
 
-    override fun isAutoPlay(): Boolean? = false
+    override fun isAutoPlay(): Boolean? = autoPlay
     override fun preLoad(): Boolean? {
         return false
     }
@@ -638,7 +790,14 @@ class FastPixBaseMedia3Player(
     override fun sourceHostName(): String? =
         exoPlayer.currentMediaItem?.localConfiguration?.uri.toString()
 
-    override fun getPlayerError(): ErrorModel = ErrorModel(errorCode, errorMessage)
+    // ExoPlayer's onPlayerError means playback stopped, so every player error is fatal
+    override fun getPlayerError(): ErrorModel = ErrorModel(
+        errorCode = errorCode,
+        errorMessage = errorMessage,
+        errorContext = errorContext,
+        severity = if (errorCode != null) ErrorSeverity.FATAL else null,
+        isBusinessException = errorIsBusinessException,
+    )
 
     override fun getVideoCodec(): String? = codec
     override fun getSoftwareName(): String? {
@@ -655,13 +814,403 @@ class FastPixBaseMedia3Player(
     override fun sourceUrl(): String? =
         videoSourceUrl ?: exoPlayer.currentMediaItem?.localConfiguration?.uri.toString()
 
+    /**
+     * Fullscreen means the player fills the window, whatever the orientation: a landscape phone
+     * with a small player is not fullscreen. Reading the orientation instead lagged a pulse behind
+     * entering and leaving fullscreen. Null before the player is laid out
+     */
     override fun isFullScreen(): Boolean? {
-        val orientation = context.resources.configuration.orientation
-        return orientation == Configuration.ORIENTATION_LANDSCAPE
+        val root = playerView.rootView ?: return null
+        if (playerView.width <= 0 || root.width <= 0) return null
+        return playerView.width >= root.width * 0.95 && playerView.height >= root.height * 0.9
+    }
+
+    // ExoPlayer has no mute flag of its own: Player.mute() sets the volume to 0, so that is its mute state
+    override fun isMuted(): Boolean? = exoPlayer.volume == 0f
+
+    override fun volumeLevel(): Double? = exoPlayer.volume.toDouble()
+
+    override fun playbackRate(): Double? = exoPlayer.playbackParameters.speed.toDouble()
+
+    override fun isLooping(): Boolean? = exoPlayer.repeatMode != Player.REPEAT_MODE_OFF
+
+    // useController = false can mean "custom controls", so only true is trusted from PlayerView
+    override fun areControlsEnabled(): Boolean? =
+        controlsEnabled?.invoke() ?: (playerView as? PlayerView)?.useController?.takeIf { it }
+
+    override fun isPictureInPicture(): Boolean? = findActivity(context)?.isInPictureInPictureMode
+
+    override fun isSubtitlesOn(): Boolean? = viewerSubtitleFormat() != null
+
+    override fun subtitlesLanguageCode(): String? = viewerSubtitleFormat()?.language
+
+    override fun audioLanguageCode(): String? = contentFormat(C.TRACK_TYPE_AUDIO)?.language
+
+    override fun bufferLength(): Long? =
+        (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+
+    /**
+     * Wall-clock time of the content frame on screen: the window's program-date-time start plus
+     * the content position. None during an ad, whose frames are not the program's, and none when
+     * the stream carries no program date time (C.TIME_UNSET, e.g. a static DASH manifest)
+     */
+    override fun programDateTime(): Long? {
+        if (exoPlayer.isPlayingAd) return null
+        val timeline = exoPlayer.currentTimeline
+        if (timeline.isEmpty) return null
+        val windowStartMs =
+            timeline.getWindow(exoPlayer.currentMediaItemIndex, currentTimelineWindow).windowStartTimeMs
+        return if (windowStartMs == C.TIME_UNSET) null else windowStartMs + exoPlayer.contentPosition
+    }
+
+    override fun audioCodec(): String? = contentFormat(C.TRACK_TYPE_AUDIO)?.codecs
+
+    /**
+     * The declared bitrate of the selected audio track, else the bitrate measured from its
+     * segments. HLS declares no bitrate for an audio rendition (EXT-X-MEDIA has no BANDWIDTH),
+     * so for HLS with separate audio it is always measured, as the Web SDK does
+     */
+    override fun audioBitrate(): Int? {
+        val format = contentFormat(C.TRACK_TYPE_AUDIO)
+        return format?.averageBitrate?.takeIf { it > 0 }
+            ?: format?.bitrate?.takeIf { it > 0 }
+            ?: measuredAudioBitrate
+    }
+
+    /**
+     * The CDN edge that served the content, from the media segment's response headers: the PoP
+     * code in Cloudflare's cf-ray, CloudFront's x-amz-cf-pop, or the last entry of x-served-by
+     * (FastPix, Fastly). Reported through videoData, so it rides viewCompleted once known
+     */
+    private fun captureCdnEdgePop(loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+        if (mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
+        val video = videoDataDetails ?: return
+        edgePopFromHeaders(loadEventInfo.responseHeaders)?.let { video.videoCdnEdgePop = it }
+    }
+
+    private fun edgePopFromHeaders(headers: Map<String, List<String>>): String? {
+        fun header(name: String): String? = headers.entries
+            .firstOrNull { (key, _) -> key.equals(name, ignoreCase = true) }
+            ?.value?.firstOrNull()?.takeIf { it.isNotBlank() }
+
+        val pop = header("cf-ray")?.substringAfterLast('-')
+            ?: header("x-amz-cf-pop")?.substringBefore('-')
+            ?: header("x-served-by")?.split(',')?.last()?.trim()?.substringAfterLast('-')
+        return pop?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+    }
+
+    /**
+     * Audio-only media segments: bits loaded over the media time they cover. Muxed audio and
+     * video segments are skipped, since their bytes are not the audio's
+     */
+    private fun measureAudioBitrate(loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+        if (mediaLoadData.dataType != C.DATA_TYPE_MEDIA || mediaLoadData.trackType != C.TRACK_TYPE_AUDIO) return
+        val durationMs = mediaLoadData.mediaEndTimeMs - mediaLoadData.mediaStartTimeMs
+        if (mediaLoadData.mediaStartTimeMs == C.TIME_UNSET || durationMs <= 0 || loadEventInfo.bytesLoaded <= 0) return
+        measuredAudioBitrate = (loadEventInfo.bytesLoaded * 8 * 1000 / durationMs).toInt()
+    }
+
+    /** The transfer function as HLS names it (VIDEO-RANGE), as Web sends it: SDR, PQ or HLG */
+    override fun dynamicRangeType(): String? {
+        val format = contentFormat(C.TRACK_TYPE_VIDEO) ?: return null
+        return when {
+            format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084 -> "PQ"
+            format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_HLG -> "HLG"
+            // Dolby Vision is PQ-based, and profile 5 declares no transfer in its colour info;
+            // playlists mark it VIDEO-RANGE=PQ, which is what Web reports
+            isDolbyVision(format) -> "PQ"
+            else -> "SDR"
+        }
+    }
+
+    /**
+     * The rendition's label from the manifest when it has one (DASH Label, or an HLS NAME), else a
+     * name built from the rendition as Web does: "1080p FHD", "2160p 4K PQ". FastPix playlists
+     * name no rendition, so they always get the built name
+     */
+    override fun renditionName(): String? {
+        val format = contentFormat(C.TRACK_TYPE_VIDEO) ?: return null
+        return format.label?.takeIf { it.isNotBlank() }
+            ?: RenditionName.from(format.width, format.height, dynamicRangeType())
+    }
+
+    /** Call when the player requests ads (an IMA ad tag or VMAP) for the current media item */
+    fun onAdsRequested(tagUrl: String) {
+        adTagUrl = tagUrl
+        dispatchAdEvent(PlayerEventType.adRequest, AdModel(tagUrl = tagUrl, requestId = tagUrl))
+    }
+
+    /**
+     * Forward from ImaAdsLoader.Builder.setAdEventListener. IMA contributes the VAST metadata and
+     * its own impression; breaks and ads themselves are read from the player
+     */
+    fun onImaAdEvent(event: ImaAdEvent) {
+        event.ad?.let { currentImaAd = it }
+        when (event.type) {
+            ImaAdEvent.AdEventType.STARTED ->
+                dispatchAdEvent(PlayerEventType.adImpression, currentAdSlot?.let(::adModel))
+            else -> Unit
+        }
+    }
+
+    /** Forward from ImaAdsLoader.Builder.setAdErrorListener */
+    fun onImaAdError(event: AdErrorEvent) {
+        val error = event.error
+        val model = (currentAdSlot?.let(::adModel) ?: AdModel(tagUrl = adTagUrl)).copy(
+            errorCode = error.errorCodeNumber.toString(),
+            errorMessage = error.message,
+            errorSource = "ima",
+        )
+        dispatchAdEvent(PlayerEventType.adError, model)
+    }
+
+    /**
+     * Register on the HlsInterstitialsAdsLoader (addListener) so FastPix sees the asset-list
+     * requests, responses and failures of HLS interstitials
+     */
+    val hlsInterstitialsListener = object : HlsInterstitialsAdsLoader.Listener {
+        override fun onContentTimelineChanged(mediaItem: MediaItem, adsId: Any, hlsContentTimeline: Timeline) {
+            if (hlsContentTimeline.isEmpty) return
+            val window = hlsContentTimeline.getWindow(0, Timeline.Window())
+            val manifest = window.manifest as? HlsManifest ?: return
+            manifest.mediaPlaylist.interstitials.forEach { interstitial ->
+                (interstitial.assetListUri ?: interstitial.assetUri)?.let {
+                    interstitialUris[interstitial.id] = it.toString()
+                }
+                // view_ad_system, read from the same attribute as the Web SDK
+                interstitial.clientDefinedAttributes
+                    .firstOrNull { it.name == "X-AD-SYSTEM" && it.type != HlsMediaPlaylist.ClientDefinedAttribute.TYPE_DOUBLE }
+                    ?.textValue?.takeIf { it.isNotBlank() }
+                    ?.let { interstitialAdSystems[interstitial.id] = it }
+            }
+        }
+
+        override fun onAssetListLoadStarted(mediaItem: MediaItem, adsId: Any, adGroupIndex: Int, adIndexInAdGroup: Int) {
+            val model = adModel(adGroupIndex to adIndexInAdGroup)?.let { it.copy(requestId = it.breakId) }
+            dispatchAdEvent(PlayerEventType.adRequest, model)
+            if (model?.breakPosition == "preroll") dispatchAdEvent(PlayerEventType.prerollRequested, model)
+        }
+
+        override fun onAssetListLoadCompleted(
+            mediaItem: MediaItem,
+            adsId: Any,
+            adGroupIndex: Int,
+            adIndexInAdGroup: Int,
+            assetList: HlsInterstitialsAdsLoader.AssetList,
+        ) {
+            val model = adModel(adGroupIndex to adIndexInAdGroup)
+            dispatchAdEvent(
+                PlayerEventType.adResponse,
+                model?.copy(requestId = model.breakId, responseCount = assetList.assets.size)
+                    ?: AdModel(responseCount = assetList.assets.size),
+            )
+        }
+
+        override fun onAssetListLoadFailed(
+            mediaItem: MediaItem,
+            adsId: Any,
+            adGroupIndex: Int,
+            adIndexInAdGroup: Int,
+            ioException: IOException?,
+            cancelled: Boolean,
+        ) {
+            if (cancelled) return
+            dispatchAdError(adGroupIndex to adIndexInAdGroup, ioException, fatal = true)
+        }
+
+        override fun onPrepareError(
+            mediaItem: MediaItem,
+            adsId: Any,
+            adGroupIndex: Int,
+            adIndexInAdGroup: Int,
+            exception: IOException,
+        ) {
+            dispatchAdError(adGroupIndex to adIndexInAdGroup, exception, fatal = false)
+        }
+    }
+
+    private fun dispatchAdError(slot: Pair<Int, Int>, exception: IOException?, fatal: Boolean) {
+        val httpCode = (exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        val model = (adModel(slot) ?: AdModel()).copy(
+            errorCode = httpCode?.toString() ?: exception?.javaClass?.simpleName,
+            errorMessage = exception?.message,
+            errorSource = "media3-hls",
+            errorFatal = fatal,
+        )
+        dispatchAdEvent(PlayerEventType.adError, model)
+    }
+
+    /**
+     * Turns the player's ad position into ad events: a new ad group opens a break, each ad in it
+     * is an attempt, and leaving the group closes the break. An ad that ran into the next period
+     * played to its end; one left any other way (skipped, seeked past) did not
+     */
+    private fun syncAdState() {
+        if (isReleased) return
+        val slot = if (exoPlayer.isPlayingAd) {
+            exoPlayer.currentAdGroupIndex to exoPlayer.currentAdIndexInAdGroup
+        } else {
+            null
+        }
+        val previous = currentAdSlot
+        if (slot == previous) return
+        currentAdSlot = slot
+        val reason = lastDiscontinuityReason
+        lastDiscontinuityReason = null
+
+        previous?.let { leaveAd(it, next = slot, reason = reason) }
+        slot?.let { enterAd(it, previous = previous) }
+    }
+
+    /** Leaving the ad at [slot]: it ended if it ran out on its own, and the break closes unless [next] is in it */
+    private fun leaveAd(slot: Pair<Int, Int>, next: Pair<Int, Int>?, reason: Int?) {
+        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+            dispatchAdEvent(PlayerEventType.adEnded, adModel(slot))
+        }
+        if (next?.first != slot.first) dispatchAdEvent(PlayerEventType.adBreakEnd, adModel(slot))
+        if (next == null && variantChangeAfterAd) {
+            variantChangeAfterAd = false
+            dispatchVariantChangeEvent()
+        }
+    }
+
+    /** Entering the ad at [slot]: a new ad group opens a break, and every ad is an attempt */
+    private fun enterAd(slot: Pair<Int, Int>, previous: Pair<Int, Int>?) {
+        val model = adModel(slot)
+        if (previous?.first != slot.first) {
+            dispatchAdEvent(PlayerEventType.adBreakStart, model)
+            // A single-asset break makes no asset-list request, so the preroll request is signalled here too
+            if (model?.breakPosition == "preroll") dispatchAdEvent(PlayerEventType.prerollRequested, model)
+        }
+        dispatchAdEvent(PlayerEventType.adPlay, model)
+        // An ad that starts while playback is already running is on screen at once. Media3 rolls
+        // from one ad of a pod into the next without a new playing event or a new first frame, so
+        // this is the only impression signal the second and later ads of a pod get
+        if (exoPlayer.isPlaying) dispatchAdEvent(PlayerEventType.adImpression, model)
+    }
+
+    /** The schedule has a preroll: known before it is requested, so a preroll that never fills still counts as requested */
+    private fun signalPrerollScheduled() {
+        if (prerollScheduledSignalled) return
+        val state = currentAdPlaybackState() ?: return
+        val hasPreroll = (0 until state.adGroupCount).any { state.getAdGroup(it).timeUs == 0L }
+        if (!hasPreroll) return
+        prerollScheduledSignalled = true
+        dispatchAdEvent(PlayerEventType.prerollScheduled, null)
+    }
+
+    private fun currentAdPlaybackState(): AdPlaybackState? {
+        val timeline = exoPlayer.currentTimeline
+        if (timeline.isEmpty) return null
+        return timeline.getPeriod(exoPlayer.currentPeriodIndex, Timeline.Period()).adPlaybackState
+    }
+
+    /** The break and ad at [slot] as the player's ad playback state describes them, plus IMA's VAST metadata */
+    private fun adModel(slot: Pair<Int, Int>): AdModel? {
+        val state = currentAdPlaybackState() ?: return null
+        val (groupIndex, adIndex) = slot
+        if (groupIndex !in 0 until state.adGroupCount) return null
+        val group = state.getAdGroup(groupIndex)
+        val breakId = group.ids.firstOrNull { it != null } ?: "adgroup-$groupIndex"
+        val contentDurationUs = state.contentDurationUs.takeIf { it != C.TIME_UNSET }
+            ?: exoPlayer.contentDuration.takeIf { it != C.TIME_UNSET }?.times(1000)
+        val position = when {
+            group.timeUs == C.TIME_END_OF_SOURCE -> "postroll"
+            group.timeUs <= 0L -> "preroll"
+            else -> "midroll"
+        }
+        val offsetMs = if (group.timeUs == C.TIME_END_OF_SOURCE) contentDurationUs?.div(1000) else group.timeUs / 1000
+        val durationsUs = group.durationsUs.take(group.count)
+        val breakDurationMs = durationsUs
+            .takeIf { it.isNotEmpty() && it.all { d -> d != C.TIME_UNSET && d > 0 } }
+            ?.sum()?.div(1000)
+        val ima = currentImaAd
+        return AdModel(
+            adId = ima?.adId,
+            creativeId = ima?.creativeId,
+            advertiserName = ima?.advertiserName,
+            dealId = ima?.dealId,
+            skipTimeOffset = ima?.skipTimeOffset?.takeIf { it >= 0 },
+            wrapperAdIds = ima?.adWrapperIds?.toList(),
+            wrapperCreativeIds = ima?.adWrapperCreativeIds?.toList(),
+            wrapperSystems = ima?.adWrapperSystems?.toList(),
+            adSystem = ima?.adSystem ?: interstitialAdSystems[breakId],
+            breakId = breakId,
+            breakPosition = position,
+            timeOffset = offsetMs,
+            breakDuration = breakDurationMs,
+            tagUrl = interstitialUris[breakId] ?: adTagUrl,
+            assetId = "$breakId:$adIndex",
+            assetUrl = group.mediaItems.getOrNull(adIndex)?.localConfiguration?.uri?.toString(),
+            assetIndex = adIndex,
+            assetDuration = group.durationsUs.getOrNull(adIndex)
+                ?.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000),
+        )
+    }
+
+    private fun dispatchAdEvent(type: PlayerEventType, model: AdModel?) {
+        if (isReleased || fastPixDataSDK?.isInitialized() == false) return
+        Logger.log(TAG, "PLAYER_EVENT: $type")
+        dispatchingAd = model
+        try {
+            fastPixDataSDK?.dispatchEvent(type)
+        } finally {
+            dispatchingAd = null
+        }
+    }
+
+    override fun currentAd(): AdModel? = dispatchingAd
+
+    /**
+     * CMCD that Media3 attached to a request: the CMCD query argument, or the CMCD-* header
+     * values joined with commas. Null when the player sent none.
+     */
+    private fun cmcdPayload(loadEventInfo: LoadEventInfo): String? =
+        CmcdPayload.from(loadEventInfo.dataSpec.uri, loadEventInfo.dataSpec.httpRequestHeaders)
+
+    private fun isDolbyVision(format: Format): Boolean =
+        format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
+                format.codecs?.split(',')?.any { it.trim().substringBefore('.') in DOLBY_VISION_CODECS } == true
+
+    /**
+     * The content's format of [trackType]: the last one its decoder received, which carries what the
+     * stream itself says (colour info, so PQ/HLG) on top of the playlist's. The selected track's
+     * playlist format is the fallback, never during an ad, when the selected tracks are the ad's
+     */
+    private fun contentFormat(trackType: Int): Format? {
+        val stored = if (trackType == C.TRACK_TYPE_VIDEO) contentVideoFormat else contentAudioFormat
+        if (stored != null || exoPlayer.isPlayingAd) return stored
+        return selectedTrackFormat(trackType)
+    }
+
+    /** Format of the selected track of [trackType], or null when none is selected */
+    private fun selectedTrackFormat(trackType: Int): Format? {
+        val group = exoPlayer.currentTracks.groups
+            .firstOrNull { it.type == trackType && it.isSelected } ?: return null
+        return (0 until group.length).firstOrNull { group.isTrackSelected(it) }
+            ?.let { group.getTrackFormat(it) }
+    }
+
+    /** Share of the player view visible on screen, 0 to 100 */
+    /**
+     * Visible share of the player, 0 to 100: attached, shown, effective alpha above 0, app in the
+     * foreground, and a non-empty global visible rect. Null when the view isn't attached or has no
+     * size yet. Overlays drawn above the player are not detected
+     */
+    /** The selected text track, unless it is forced-only: forced subtitles are not a viewer choice */
+    private fun viewerSubtitleFormat(): Format? =
+        selectedTrackFormat(C.TRACK_TYPE_TEXT)
+            ?.takeIf { it.selectionFlags and C.SELECTION_FLAG_FORCED == 0 }
+
+    private fun findActivity(context: Context): Activity? = when (context) {
+        is Activity -> context
+        is ContextWrapper -> findActivity(context.baseContext)
+        else -> null
     }
 
     override fun getBandWidthData(): BandwidthModel {
         val bandWidthModel = BandwidthModel()
+        bandWidthModel.cmcdPayload = currentCmcdPayload
         bandWidthModel.requestId = chunkDownloadData?.requestId
         // Only construct URL if both host and path are available
         val hostName = chunkDownloadData?.requestHostName
@@ -694,6 +1243,7 @@ class FastPixBaseMedia3Player(
         }
         mimeType = null
         frameRate = null
+        declaredFrameRate = null
         playerCodec = null
         currentEventState = null
         isEnded = false
@@ -705,6 +1255,8 @@ class FastPixBaseMedia3Player(
         bitRate = null
         errorCode = null
         errorMessage = null
+        errorContext = null
+        errorIsBusinessException = null
         pendingVariantChangeEvents.clear()
         Logger.log(TAG, "onPlayerRelease(): complete")
     }
@@ -1185,7 +1737,6 @@ class FastPixBaseMedia3Player(
         }
     }
 
-
     private fun schedulePulseEvents() {
         if (isPulseScheduled.get()) return
 
@@ -1211,8 +1762,9 @@ class FastPixBaseMedia3Player(
         }
     }
 
-
     companion object {
+        private val DOLBY_VISION_CODECS = setOf("dvh1", "dvhe", "dav1", "dva1")
+
         private const val REQUEST_FAILED = "requestFailed"
         private const val REQUEST_CANCELLED = "requestCanceled"
         private const val REQUEST_COMPLETED = "requestCompleted"
