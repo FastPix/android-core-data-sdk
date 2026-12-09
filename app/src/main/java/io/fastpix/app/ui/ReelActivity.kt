@@ -89,9 +89,7 @@ class ReelActivity : AppCompatActivity() {
             this, // context
             playerView = playerView, // media3 playerView from XML
             exoPlayer = player!!, // media3 player
-            workSpaceId = "1166795843171647491",
-            beaconUrl = "anlytix.app",
-            enableLogging = true,
+            workSpaceId = "your-workspace-key",
             playerDataDetails = playerDataDetails,
             videoDataDetails = videoDataDetails,
             customDataDetails = customDataDetails

@@ -252,9 +252,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             this, // context
             playerView = binding.playerView, // media3 playerView from XML
             exoPlayer = exoPlayer, // media3 player
-            workSpaceId = "1221148661490417666", // replace with your workspace ID
-            enableLogging = true, // payloads in Logcat under EVENT_EMIT_BEFORE
-            beaconUrl = "anlytix.app",
+            workSpaceId = "your-workspaceid", // replace with your workspace ID
             playerDataDetails = playerDataDetails,
             videoDataDetails = videoDataDetails,
             customDataDetails = customDataDetails,
