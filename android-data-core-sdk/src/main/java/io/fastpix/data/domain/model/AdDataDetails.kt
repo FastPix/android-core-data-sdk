@@ -17,7 +17,7 @@ data class AdDataDetails(
     val partner: String? = null,
     val dealId: String? = null,
     val clickUrl: String? = null,
-    /** Seconds into the ad after which it can be skipped */
+    /** Seconds into the ad after which it can be skipped; sent in milliseconds */
     val skipTimeOffset: Double? = null,
     /** The redirect chain between ad servers, outermost first; sent comma-separated */
     val wrapperAdIds: List<String>? = null,

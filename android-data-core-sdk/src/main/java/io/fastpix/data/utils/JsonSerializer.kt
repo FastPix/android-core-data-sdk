@@ -19,6 +19,8 @@ import io.fastpix.data.domain.model.events.SeekingEvent
 import io.fastpix.data.domain.model.events.VariantChangedEvent
 import io.fastpix.data.domain.model.events.ViewBeginEvent
 import io.fastpix.data.domain.model.events.ViewCompletedEvent
+import io.fastpix.data.storage.StoredRawEvent
+import io.fastpix.data.storage.StoredRawEventSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
@@ -51,6 +53,7 @@ object JsonSerializer {
             subclass(RequestFailedEvent::class, FlattenedEventSerializer(RequestFailedEvent.serializer()))
             subclass(RequestCancelledEvent::class, FlattenedEventSerializer(RequestCancelledEvent.serializer()))
             subclass(AdEvent::class, FlattenedEventSerializer(AdEvent.serializer()))
+            subclass(StoredRawEvent::class, StoredRawEventSerializer)
         }
     }
 

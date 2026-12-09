@@ -53,9 +53,20 @@ class RenditionPlayingTimeTest {
         now += 10_000
         RenditionTracker.onContentEvent("playing")
         now += 1_000
-        RenditionTracker.onContentEvent("buffering")
+        RenditionTracker.onContentEvent("buffering_start") // the name the SDK dispatches
         now += 3_000
         assertEquals(JsonPrimitive(3_000L), playingTime("variantChanged"))
+    }
+
+    @Test
+    fun `playing time resumes when a stall ends, with no playing event`() {
+        RenditionTracker.onContentEvent("playing")
+        now += 10_000
+        RenditionTracker.onContentEvent("buffering_start")
+        now += 5_000
+        RenditionTracker.onContentEvent("buffering_end")
+        now += 10_000
+        assertEquals(JsonPrimitive(20_000L), playingTime("variantChanged"))
     }
 
     @Test

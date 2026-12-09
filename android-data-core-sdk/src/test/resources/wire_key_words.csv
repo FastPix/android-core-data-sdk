@@ -136,3 +136,14 @@ viewer,vi
 volume,vo
 width,wt
 wrapper,wr
+canceled,cl
+end,ed
+# Provisional, unused in the Web SDK's map; agree them with Web before ad event beacons are enabled
+abandoned,ab
+out,ou
+outcome,oc
+pause,pz
+reason,rr
+resumed,rz
+timed,tm
+unknown,uk

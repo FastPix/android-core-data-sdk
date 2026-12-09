@@ -74,7 +74,7 @@ class FastPixParameterKeyTest {
 
     @Test
     fun `registry matches the shared inventory exactly`() {
-        assertEquals(141, inventory.size)
+        assertEquals(151, inventory.size)
         val expected = inventory.map { "${it.canonicalName},${it.wireKey},${it.valueType},${it.android}" }
         val actual = FastPixParameterKey.entries.map {
             "${it.canonicalName},${it.wireKey},${it.valueType.name.lowercase()},${it.availability.name.lowercase()}"

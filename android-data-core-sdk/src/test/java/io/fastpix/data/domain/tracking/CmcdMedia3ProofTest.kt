@@ -10,7 +10,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.CmcdConfiguration
-import androidx.media3.test.utils.CapturingRenderersFactory
+import androidx.media3.test.utils.robolectric.CapturingRenderersFactory
 import androidx.media3.test.utils.FakeClock
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper
@@ -47,7 +47,7 @@ import java.util.concurrent.TimeUnit
 class CmcdMedia3ProofTest {
 
     @get:Rule
-    val mediaCodecConfig: ShadowMediaCodecConfig = ShadowMediaCodecConfig.forAllSupportedMimeTypes()
+    val mediaCodecConfig: ShadowMediaCodecConfig = ShadowMediaCodecConfig.withAllDefaultSupportedCodecs()
 
     private lateinit var context: Context
     private lateinit var server: MockWebServer
@@ -84,8 +84,9 @@ class CmcdMedia3ProofTest {
         val cmcd = CmcdConfiguration.Factory {
             CmcdConfiguration("session-1", "content-1", object : CmcdConfiguration.RequestConfig {}, mode)
         }
-        val player = ExoPlayer.Builder(context, CapturingRenderersFactory(context))
-            .setClock(FakeClock(/* isAutoAdvancing= */ true))
+        val clock = FakeClock(/* isAutoAdvancing= */ true)
+        val player = ExoPlayer.Builder(context, CapturingRenderersFactory(context, clock))
+            .setClock(clock)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setCmcdConfigurationFactory(cmcd))
             .build()
         val loads = Collections.synchronizedList(mutableListOf<LoadEventInfo>())

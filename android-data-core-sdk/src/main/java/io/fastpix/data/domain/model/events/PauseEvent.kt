@@ -36,6 +36,14 @@ class PauseEvent(
 
 object PauseEventBuilder {
 
+    /** The pause's effect on view metrics, for a pause applied but not sent (inside an ad break) */
+    fun record(configService: SDKConfiguration, playheadTimeOverride: Int? = null) {
+        BaseEventFactory.observe(configService)
+        PlaybackTracker.onPause()
+        val currentPlayheadTime = playheadTimeOverride ?: configService.playerListener.playHeadTime() ?: 0
+        scalingTracker.calculateScalingForCurrentInterval(currentPlayheadTime.toLong())
+    }
+
     fun build(
         configService: SDKConfiguration,
         playheadTimeOverride: Int? = null

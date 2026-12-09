@@ -7,6 +7,7 @@ import io.fastpix.data.scalingTracker
 import io.fastpix.data.utils.Utils
 import io.fastpix.data.domain.tracking.AdTracker
 import io.fastpix.data.domain.tracking.PlaybackTracker
+import io.fastpix.data.domain.tracking.PlayerViewCounter
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -74,6 +75,8 @@ class ViewCompletedEvent(
     @SerialName("vepbfa") var viewPlaybackFailed: Boolean? = null,
     @SerialName("vepbbuxc") var viewPlaybackBusinessException: Boolean? = null,
     @SerialName("vespbuxc") var viewStartupBusinessException: Boolean? = null,
+    /** player_view_count: the views started on this player, this one included */
+    @SerialName("plveco") var playerViewCount: Int? = null,
 ) : BaseEvent
 
 object ViewCompletedEventBuilder {
@@ -87,6 +90,9 @@ object ViewCompletedEventBuilder {
         val base = BaseEventFactory.create(configService)
         AdTracker.onViewEnd()
         PlaybackTracker.onViewEnd()
+        // A content stall still open (the viewer left while it loaded) counts up to here, as an
+        // open pause does. An ad's stall is the ad's, closed by AdTracker.onViewEnd
+        eventDataCalculator.onBufferedEvent()
         val playback = PlaybackTracker.summary()
         val switches = RenditionTracker.switches(configService)
         val playheadTime = playheadTimeOverride ?: base.playheadTime
@@ -104,6 +110,7 @@ object ViewCompletedEventBuilder {
             viewWatchTime = base.viewWatchTime,
             connectionType = base.connectionType,
             isPlayerFullScreen = base.isPlayerFullScreen,
+            playerViewCount = PlayerViewCounter.count.takeIf { it > 0 },
             eventName = "viewCompleted",
             videoContentPlaybackTime = scalingTracker.totalPlaybackTime.toString(),
             viewTotalContentPlayBackTime = scalingTracker.totalPlaybackTime.toString(),

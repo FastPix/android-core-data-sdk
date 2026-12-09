@@ -19,7 +19,10 @@ import io.fastpix.data.domain.model.events.BufferingEventBuilder
 import io.fastpix.data.domain.model.events.ErrorEventBuilder
 import io.fastpix.data.domain.model.events.PlayEventBuilder
 import io.fastpix.data.domain.model.events.PulseEvent
+import io.fastpix.data.domain.model.BandwidthModel
+import io.fastpix.data.domain.tracking.PlayerViewCounter
 import io.fastpix.data.domain.model.events.RequestCompletedEventBuilder
+import io.fastpix.data.domain.model.events.RequestCancelledEventBuilder
 import io.fastpix.data.domain.model.events.VariantChangedEventBuilder
 import io.fastpix.data.domain.model.events.ViewBeginEventBuilder
 import io.fastpix.data.domain.model.events.ViewCompletedEventBuilder
@@ -28,12 +31,14 @@ import io.fastpix.data.domain.state.SDKStateService
 import io.fastpix.data.domain.tracking.AdTracker
 import io.fastpix.data.domain.tracking.FakePlayer
 import io.fastpix.data.domain.tracking.PlaybackTracker
+import io.fastpix.data.domain.tracking.PlayheadTracker
 import io.fastpix.data.domain.tracking.PlayerStateTracker
 import io.fastpix.data.domain.tracking.RenditionTracker
 import io.fastpix.data.domain.tracking.TrackedFields
 import io.fastpix.data.storage.EventJsonCodec
 import io.fastpix.data.utils.DeviceInfoUtility
 import io.fastpix.data.utils.JsonSerializer
+import io.fastpix.data.utils.Utils
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -88,6 +93,7 @@ class EventParameterMappingTest {
         PlayerStateTracker.reset()
         RenditionTracker.reset()
         PlaybackTracker.reset()
+        PlayheadTracker.reset()
         AdTracker.reset()
 
         player = FakePlayer()
@@ -127,6 +133,63 @@ class EventParameterMappingTest {
             videoCdnEdgePop = "view_cdn_edge_pop"
         },
     )
+
+    private fun stateServiceWith(state: MutableStateFlow<SDKState>): SDKStateService {
+        val stateService = mockk<SDKStateService>(relaxed = true)
+        every { stateService.sdkState } returns state
+        every { DependencyContainer.getSDKStateService() } returns stateService
+        return stateService
+    }
+
+    /**
+     * Inside an ad break with beacons on, play, playing and pause are applied but not sent. Their
+     * record step must move view metrics exactly as building the sent event does, so content QoE
+     * is the same with the flag on or off
+     */
+    @Test
+    fun `an event applied but not sent moves view metrics exactly as a sent one`() {
+        stateServiceWith(MutableStateFlow(SDKState(viewId = "view-1", viewBeginTime = 4_000L)))
+        mockkObject(Utils)
+        every { Utils.currentTimeStamp() } returns 10_000L
+
+        fun playback(sent: Boolean): Pair<PlaybackTracker.Summary, Long> {
+            PlaybackTracker.reset()
+            scalingTracker.reset()
+            if (sent) {
+                PlayEventBuilder.build(config)
+                PlayingEventBuilder.build(config)
+                PauseEventBuilder.build(config)
+                PlayEventBuilder.build(config)
+            } else {
+                PlayEventBuilder.record(config)
+                PlayingEventBuilder.record(config)
+                PauseEventBuilder.record(config)
+                PlayEventBuilder.record(config)
+            }
+            return PlaybackTracker.summary() to scalingTracker.totalPlaybackTime
+        }
+
+        assertEquals(playback(sent = true), playback(sent = false))
+        assertEquals(2, playback(sent = false).first.playedCount)
+    }
+
+    @Test
+    fun `time to first frame measured on a playing that was not sent rides the next one sent`() {
+        val state = MutableStateFlow(SDKState(viewId = "view-1", viewBeginTime = 4_000L))
+        val stateService = stateServiceWith(state)
+        every { stateService.updateViewTimeToFirstFrame() } answers {
+            state.value = state.value.copy(viewTimeToFirstFrameSent = true)
+        }
+        mockkObject(Utils)
+        every { Utils.currentTimeStamp() } returns 10_000L
+
+        PlayingEventBuilder.record(config) // the preroll's first frame
+        every { Utils.currentTimeStamp() } returns 25_000L
+        val contentPlaying = PlayingEventBuilder.build(config)
+
+        assertEquals("6000", contentPlaying.videoStartTime)
+        assertEquals("0", PlayingEventBuilder.build(config).videoStartTime)
+    }
 
     private fun wire(event: BaseEvent): JsonObject =
         JsonSerializer.json.parseToJsonElement(EventJsonCodec.serialize(event)!!).jsonObject
@@ -172,6 +235,37 @@ class EventParameterMappingTest {
     }
 
     @Test
+    fun `a fatal error ends the stall and the seek in progress`() {
+        val calculator = mockk<io.fastpix.data.domain.calculator.EventDataCalculator>(relaxed = true)
+        every { DependencyContainer.getEventDataCalculator() } returns calculator
+        PlaybackTracker.onPlaying()
+
+        player.error = ErrorModel(errorCode = "2001", severity = ErrorSeverity.FATAL)
+        ErrorEventBuilder.build(config)
+        io.mockk.verify(exactly = 1) { calculator.onBufferedEvent() }
+        io.mockk.verify(exactly = 1) { calculator.onSeekedEvent() }
+
+        player.error = ErrorModel(errorCode = "403", severity = ErrorSeverity.WARNING)
+        ErrorEventBuilder.build(config)
+        io.mockk.verify(exactly = 1) { calculator.onBufferedEvent() } // a warning leaves them open
+        io.mockk.verify(exactly = 1) { calculator.onSeekedEvent() }
+    }
+
+    @Test
+    fun `a stall still open when the view ends counts in the rebuffer duration`() {
+        // QA view 220100c0: the player was closed 0.54 s into a stall, and buffer fill stayed 0
+        val calculator = io.fastpix.data.domain.calculator.EventDataCalculator()
+        every { DependencyContainer.getEventDataCalculator() } returns calculator
+        calculator.onBufferingEvent()
+        Thread.sleep(60)
+
+        val json = wire(ViewCompletedEventBuilder.build(config))
+        val rebuffered = json["verbdu"]!!.jsonPrimitive.content.toLong()
+        assertTrue("rebuffer duration $rebuffered", rebuffered >= 60)
+        assertEquals("1", calculator.calculateRebufferCount())
+    }
+
+    @Test
     fun `error values land on their own keys`() {
         PlaybackTracker.onPlaying()
         player.error = ErrorModel(
@@ -210,11 +304,70 @@ class EventParameterMappingTest {
     }
 
     @Test
+    fun `content events sent inside a break report the break's cue, not the resume position`() {
+        // QA: a seek to 0:54 played the 0:40 midroll; the requests Media3 canceled during it showed
+        // 0:54 between ad events at 0:40
+        player.playhead = 53_896
+        val midroll = AdModel(breakId = "mid", breakPosition = "midroll", timeOffset = 40_000L, assetIndex = 0)
+        AdTracker.onAdEvent(AdTracker.AdEventType.BREAK_START, midroll, contentStarted = true, contentDurationMs = 98_431L)
+        assertEquals(40_000L, wire(RequestCancelledEventBuilder.build(config))["plphti"]!!.jsonPrimitive.longOrNull)
+        assertEquals(40_000L, wire(VariantChangedEventBuilder.build(config))["plphti"]!!.jsonPrimitive.longOrNull)
+
+        AdTracker.onAdEvent(AdTracker.AdEventType.BREAK_END, midroll, contentStarted = true, contentDurationMs = 98_431L)
+        assertEquals(53_896L, wire(RequestCancelledEventBuilder.build(config))["plphti"]!!.jsonPrimitive.longOrNull)
+    }
+
+    @Test
     fun `audio bitrate also rides requestCompleted, once measured`() {
         val key = FastPixParameterKey.VIDEO_SOURCE_AUDIO_BITRATE.wireKey
         assertFalse(wire(RequestCompletedEventBuilder.build(config)).containsKey(key))
         player.audioBitrateValue = 130_466
         assertEquals(130_466L, wire(RequestCompletedEventBuilder.build(config))[key]!!.jsonPrimitive.longOrNull)
+    }
+
+    @Test
+    fun `player view count is sent on viewBegin and viewCompleted once a view began`() {
+        PlayerViewCounter.reset()
+        assertFalse(wire(ViewBeginEventBuilder.build(config)).containsKey("plveco"))
+        PlayerViewCounter.onViewBegin()
+        assertEquals(1L, wire(ViewBeginEventBuilder.build(config))["plveco"]!!.jsonPrimitive.longOrNull)
+        PlayerViewCounter.reset()
+    }
+
+    @Test
+    fun `the source type is sent in lowercase on viewBegin and variantChanged alike`() {
+        player.mimeTypeValue = "application/x-mpegURL"
+        assertEquals(JsonPrimitive("application/x-mpegurl"), wire(ViewBeginEventBuilder.build(config))["vdsomity"])
+        assertEquals(JsonPrimitive("application/x-mpegurl"), wire(VariantChangedEventBuilder.build(config))["vdsomity"])
+    }
+
+    @Test
+    fun `requestCompleted carries the request's timing and size`() {
+        player.bandwidth = BandwidthModel().apply {
+            requestStart = 1_000L
+            requestResponseStart = 1_120L
+            requestResponseEnd = 1_620L
+            requestBytesLoaded = 250_000L
+            requestLabeledBitrate = 1_500_000
+        }
+        stateServiceWith(MutableStateFlow(SDKState(viewId = "view-1", playerListener = player)))
+        val json = wire(RequestCompletedEventBuilder.build(config))
+
+        assertEquals(1_000L, json["rqst"]!!.jsonPrimitive.longOrNull)
+        assertEquals(1_120L, json["rqrpst"]!!.jsonPrimitive.longOrNull)
+        assertEquals(1_620L, json["rqrped"]!!.jsonPrimitive.longOrNull)
+        assertEquals(250_000L, json["rqbyld"]!!.jsonPrimitive.longOrNull)
+        assertEquals(1_500_000L, json["rqlbbi"]!!.jsonPrimitive.longOrNull)
+    }
+
+    @Test
+    fun `request timing the player did not measure is left out`() {
+        player.bandwidth = BandwidthModel().apply { requestStart = 1_000L; requestResponseEnd = 1_620L }
+        stateServiceWith(MutableStateFlow(SDKState(viewId = "view-1", playerListener = player)))
+        val json = wire(RequestCompletedEventBuilder.build(config))
+
+        assertEquals(1_000L, json["rqst"]!!.jsonPrimitive.longOrNull)
+        listOf("rqrpst", "rqbyld", "rqlbbi").forEach { assertFalse(it, json.containsKey(it)) }
     }
 
     @Test
@@ -333,10 +486,15 @@ class EventParameterMappingTest {
         events += TrackedFields.prepare(config, EventNames.VARIANT_CHANGED).fields!!
         player.bitrate = "3000000"
         events += wire(VariantChangedEventBuilder.build(config))
-        playAdBreaks()
+        playAdBreaks().forEach { events += JsonObject(it.fields) }
         events += wire(ViewCompletedEventBuilder.build(config))
         events += TrackedFields.prepare(config, EventNames.VIEW_COMPLETED).fields!!
         events += wire(PulseEvent(eventName = EventNames.PULSE).apply { trackedFields = JsonObject(tracked) })
+        // Max playhead is not measured for live, so a VOD stretch exercises it (before this, the
+        // key was only seen through state another test class left in PlayheadTracker)
+        player.live = false
+        player.playhead = 42_000
+        events += TrackedFields.prepare(config, EventNames.PULSE).fields!!
 
         val checked = mutableSetOf<String>()
         events.forEach { json ->
@@ -361,7 +519,8 @@ class EventParameterMappingTest {
     }
 
     /** A preroll that plays and then errors, and a midroll the viewer leaves before it fills: sets every ad key */
-    private fun playAdBreaks() {
+    private fun playAdBreaks(): List<AdTracker.AdRow> {
+        val rows = mutableListOf<AdTracker.AdRow>()
         val ad = AdModel(
             adId = "vast-1", creativeId = "cr-1", advertiserName = "Acme", partner = "p", dealId = "d",
             clickUrl = "https://click.example.com", skipTimeOffset = 5.0, wrapperAdIds = listOf("w1"),
@@ -370,15 +529,16 @@ class EventParameterMappingTest {
             tagUrl = "https://ads.example.com/list", adSystem = "sys", requestId = "r1", responseCount = 2,
             assetId = "a1", assetUrl = "https://adcdn.example.com/a1.m3u8", assetIndex = 0, assetDuration = 15_000L,
         )
-        fun on(type: AdTracker.AdEventType, model: AdModel = ad) =
-            AdTracker.onAdEvent(type, model, contentStarted = false, contentDurationMs = 60_000L)
+        fun on(type: AdTracker.AdEventType, model: AdModel = ad) {
+            rows += AdTracker.onAdEvent(type, model, contentStarted = false, contentDurationMs = 60_000L)
+        }
         on(AdTracker.AdEventType.PREROLL_SCHEDULED)
         on(AdTracker.AdEventType.PREROLL_REQUESTED)
         on(AdTracker.AdEventType.REQUEST)
         on(AdTracker.AdEventType.RESPONSE)
         on(AdTracker.AdEventType.BREAK_START)
         on(AdTracker.AdEventType.PLAY)
-        AdTracker.onContentEvent(EventNames.PLAYING)
+        rows += AdTracker.onContentEvent(EventNames.PLAYING)
         AdTracker.onBufferingStart()
         AdTracker.onBufferingEnd()
         on(AdTracker.AdEventType.ENDED)
@@ -388,5 +548,6 @@ class EventParameterMappingTest {
         on(AdTracker.AdEventType.BREAK_END)
         on(AdTracker.AdEventType.BREAK_START, ad.copy(breakId = "b2", breakPosition = "midroll", timeOffset = 20_000L))
         on(AdTracker.AdEventType.ERROR, failing.copy(assetId = "a3"))
+        return rows
     }
 }

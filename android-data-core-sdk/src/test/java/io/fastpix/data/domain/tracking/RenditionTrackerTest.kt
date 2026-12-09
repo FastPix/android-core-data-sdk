@@ -42,6 +42,25 @@ class RenditionTrackerTest {
     }
 
     @Test
+    fun `a single-rendition playlist without a bitrate gets its initial rendition from the first variantChanged`() {
+        player.bitrate = "null"
+        player.width = 1024
+        player.height = 576
+        player.videoCodecValue = "avc1.64001f"
+        // Any other event: the size may still be a preroll's, so nothing is captured yet
+        RenditionTracker.observe(config)
+        assertNull(RenditionTracker.initial())
+
+        val first = RenditionTracker.onVariantChanged(config)!!
+        assertNull(first.bitrateShift)
+        val initial = RenditionTracker.initial()!!
+        assertNull(initial.bitrate)
+        assertEquals(1024, initial.width)
+        assertEquals(576, initial.height)
+        assertEquals("h264", initial.videoCodec)
+    }
+
+    @Test
     fun `initial rendition is captured only once`() {
         player.bitrate = "1500000"
         RenditionTracker.observe(config)

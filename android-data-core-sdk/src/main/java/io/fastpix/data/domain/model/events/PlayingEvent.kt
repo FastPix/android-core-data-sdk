@@ -4,6 +4,7 @@ import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.utils.Utils
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.scalingTracker
+import io.fastpix.data.utils.playerPixelSize
 import io.fastpix.data.domain.tracking.PlaybackTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -40,35 +41,54 @@ class PlayingEvent(
 
 object PlayingEventBuilder {
 
-    fun build(configService: SDKConfiguration): PlayingEvent {
-        val sdkStateService = DependencyContainer.getSDKStateService()
-        val eventDataCalculator = DependencyContainer.getEventDataCalculator()
-        val sdkState = sdkStateService.sdkState.value
+    /**
+     * The playing's effect on view metrics, for a playing applied but not sent (inside an ad
+     * break). Time to first frame is measured here as usual and held for the next playing sent
+     */
+    fun record(configService: SDKConfiguration) {
+        BaseEventFactory.observe(configService)
+        // The ad is playing, not the content: no content playing time starts here
+        measure(configService, collectScaling = false).takeIf { it > 0 }?.let(PlaybackTracker::holdTimeToFirstFrame)
+    }
 
+    /** Updates the view metrics a playing moves; returns time to first frame, or 0 once measured */
+    private fun measure(configService: SDKConfiguration, collectScaling: Boolean = true): Long {
+        val sdkStateService = DependencyContainer.getSDKStateService()
+        val sdkState = sdkStateService.sdkState.value
         // Use configService.playerListener directly to avoid state synchronization issues
         // during rapid init/clear cycles
         val playerListener = configService.playerListener
-        val base = BaseEventFactory.create(configService)
         PlaybackTracker.onPlaying()
+        if (playerListener.isFullScreen() == true) {
+            sdkStateService.updateFullScreenUsed()
+        }
+        var timeToFirstFrame = 0L
+        if (!sdkState.viewTimeToFirstFrameSent) {
+            timeToFirstFrame = Utils.currentTimeStamp() - sdkState.viewBeginTime
+            sdkStateService.updateViewTimeToFirstFrame()
+        }
+        if (!collectScaling) return timeToFirstFrame
+        val (pixelWidth, pixelHeight) = playerListener.playerPixelSize()
+        scalingTracker.collectDataForScaling(
+            currentPlayheadTime = (playerListener.playHeadTime() ?: 0).toLong(),
+            playerWidth = pixelWidth,
+            playerHeight = pixelHeight,
+            videoSourceWidth = playerListener.videoSourceWidth() ?: 0,
+            videoSourceHeight = playerListener.videoSourceHeight() ?: 0
+        )
+        return timeToFirstFrame
+    }
+
+    fun build(configService: SDKConfiguration): PlayingEvent {
+        val eventDataCalculator = DependencyContainer.getEventDataCalculator()
+        val playerListener = configService.playerListener
+        val base = BaseEventFactory.create(configService)
         val playerHeight = playerListener.playerHeight() ?: 0
         val playerWidth = playerListener.playerWidth() ?: 0
         val videoHeight = playerListener.videoSourceHeight() ?: 0
         val videoWidth = playerListener.videoSourceWidth() ?: 0
-        if (playerListener.isFullScreen() == true) {
-            sdkStateService.updateFullScreenUsed()
-        }
-        var calculateViewTimeToFirstFrame = 0L
-        if (!sdkState.viewTimeToFirstFrameSent) {
-            calculateViewTimeToFirstFrame = Utils.currentTimeStamp() - sdkState.viewBeginTime
-            sdkStateService.updateViewTimeToFirstFrame()
-        }
-        scalingTracker.collectDataForScaling(
-            currentPlayheadTime = (playerListener.playHeadTime() ?: 0).toLong(),
-            playerWidth = playerWidth,
-            playerHeight = playerHeight,
-            videoSourceWidth = videoWidth,
-            videoSourceHeight = videoHeight
-        )
+        val calculateViewTimeToFirstFrame = measure(configService).takeIf { it > 0 }
+            ?: PlaybackTracker.takeHeldTimeToFirstFrame() ?: 0L
         return PlayingEvent(
             workSpaceId = base.workSpaceId,
             viewId = base.viewId,

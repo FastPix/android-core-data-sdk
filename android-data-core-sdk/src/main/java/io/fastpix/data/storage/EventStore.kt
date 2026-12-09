@@ -89,11 +89,27 @@ class EventStore(
 
     suspend fun loadSessionEvents(sessionId: String, maxBatchSize: Int): List<Pair<Long, BaseEvent>> {
         val entities = eventDao.getEventsBySessionId(sessionId, maxBatchSize)
-        return entities.mapNotNull { entity ->
-            EventJsonCodec.deserialize(entity.eventData)?.let { event ->
-                entity.id to event
+        val corrupt = mutableListOf<EventEntity>()
+        val events = entities.mapNotNull { entity ->
+            // An event type this version does not know (written by a newer SDK before a downgrade)
+            // is still wire JSON, and is uploaded as stored
+            val event = EventJsonCodec.deserializeForUpload(entity.eventData)
+            if (event == null) corrupt += entity
+            event?.let { entity.id to it }
+        }
+        // Only a row that is not an event at all is dropped: it can never be sent, and left in
+        // place it would head every batch for good. The loss is logged, without the payload
+        if (corrupt.isNotEmpty()) {
+            eventDao.deleteByIds(corrupt.map { it.id })
+            corrupt.forEach {
+                Logger.logWarning(
+                    TAG,
+                    "CORRUPT_EVENT_UNDELIVERABLE: rowId=${it.id} sessionId=$sessionId " +
+                        "createdAt=${it.createdAt} bytes=${it.eventData.length} reason=not_an_event_object"
+                )
             }
         }
+        return events
     }
 
     suspend fun deleteUploadedEvents(eventIds: List<Long>) {

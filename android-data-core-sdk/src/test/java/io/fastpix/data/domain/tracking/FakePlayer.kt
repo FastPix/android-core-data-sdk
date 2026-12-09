@@ -54,7 +54,8 @@ class FakePlayer : PlayerListener {
     override fun videoSourceWidth(): Int? = width
     override fun videoSourceHeight(): Int? = height
     override fun playHeadTime(): Int? = playhead
-    override fun mimeType(): String? = null
+    var mimeTypeValue: String? = null
+    override fun mimeType(): String? = mimeTypeValue
     override fun sourceFps(): Int? = null
     override fun sourceAdvertisedBitrate(): String? = bitrate
     override fun sourceAdvertiseFrameRate(): Int? = fps
@@ -66,7 +67,8 @@ class FakePlayer : PlayerListener {
     override fun playerCodec(): String? = null
     override fun sourceHostName(): String? = null
     override fun isFullScreen(): Boolean? = null
-    override fun getBandWidthData() = BandwidthModel(cmcdPayload = cmcd)
+    var bandwidth: BandwidthModel? = null
+    override fun getBandWidthData() = bandwidth ?: BandwidthModel(cmcdPayload = cmcd)
     override fun getPlayerError() = error
     override fun audioBitrate() = audioBitrateValue
     override fun renditionName() = renditionNameValue

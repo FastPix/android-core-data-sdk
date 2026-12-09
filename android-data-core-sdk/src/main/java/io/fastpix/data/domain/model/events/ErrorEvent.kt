@@ -1,5 +1,9 @@
 package io.fastpix.data.domain.model.events
 
+import io.fastpix.data.domain.tracking.AdTracker
+
+import io.fastpix.data.domain.model.ErrorSeverity
+
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.domain.state.SessionService
 import io.fastpix.data.utils.Utils
@@ -93,6 +97,10 @@ class ErrorEvent(
 ) : BaseEvent
 
 
+/** True for an error that stopped playback: fatal, or unclassified (a player error means it stopped) */
+internal fun io.fastpix.data.domain.model.ErrorModel.stopsPlayback(): Boolean =
+    severity == null || severity == ErrorSeverity.FATAL
+
 object ErrorEventBuilder {
 
     fun build(configService: SDKConfiguration): ErrorEvent {
@@ -100,6 +108,15 @@ object ErrorEventBuilder {
         val base = BaseEventFactory.create(configService)
         val playerError = configService.playerListener.getPlayerError()
         val errorOutcome = PlaybackTracker.onError(playerError)
+        // A fatal error stops playback, ending any stall or seek in progress: their time counts up
+        // to here, as buffered or seeked would have counted it. A seek left open would also hide
+        // the pause that follows the error from the paused time
+        if (playerError.stopsPlayback()) {
+            val calculator = DependencyContainer.getEventDataCalculator()
+            if (!AdTracker.onBufferingEnd()) calculator.onBufferedEvent()
+            PlaybackTracker.onSeekEndedByError()
+            calculator.onSeekedEvent()
+        }
         val playerListener = configService.playerListener
         val currentPlayheadTime = playerListener.playHeadTime() ?: 0
         scalingTracker.calculateScalingForCurrentInterval(currentPlayheadTime.toLong())

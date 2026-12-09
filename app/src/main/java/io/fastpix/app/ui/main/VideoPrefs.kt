@@ -11,13 +11,48 @@ const val VIDEO_WITH_ADS_URL =
 /** The same content with a preroll and a midroll at 0:20 that both fail to load (HTTP 404) */
 const val VIDEO_WITH_BROKEN_ADS_URL = "asset:///broken_ads.m3u8"
 
+/** The same content with a preroll from an asset list (two ads) and a single-asset midroll at 0:20 */
+const val VIDEO_WITH_PREROLL_ASSET_LIST_URL = "asset:///preroll_asset_list.m3u8"
+
+/**
+ * Google's public IMA sample of a skippable preroll: a 10s ad with a Skip button after 5s and a
+ * "Learn more" click-through, for testing adSkipped and adClick
+ */
+const val SKIPPABLE_IMA_AD_TAG_URL =
+    "https://pubads.g.doubleclick.net/gampad/ads?iu=/21775744923/external/single_preroll_skippable" +
+        "&sz=640x480&ciu_szs=300x250%2C728x90&gdfp_req=1&output=vast&unviewed_position_start=1" +
+        "&env=vp&impl=s&correlator="
+
+/** The list entry that opens the custom ads setup instead of a video */
+const val CUSTOM_ADS_ENTRY_ID = "custom-ads-builder"
+
 val dummyData = listOf<DummyData>(
+    // QA sets up their own breaks (pre, mid, post; ad stream URL or asset list) and plays them
+    DummyData(
+        CUSTOM_ADS_ENTRY_ID,
+        "Set up preroll, midroll and postroll breaks from ad URLs or asset lists",
+        title = "Custom ads (build your own)",
+    ),
     // For testing ad tracking
     DummyData(
         "apple-interstitial-sample",
         VIDEO_WITH_ADS_URL,
         title = "Video with Ads",
         hasAds = true,
+    ),
+    // For testing adRequest and adResponse on a preroll, and a seek past a midroll
+    DummyData(
+        "preroll-asset-list-sample",
+        VIDEO_WITH_PREROLL_ASSET_LIST_URL,
+        title = "Video with preroll asset list",
+        hasAds = true,
+    ),
+    // For testing adSkipped (Skip, after 5s) and adClick ("Learn more") on an IMA ad
+    DummyData(
+        "ima-skippable-sample",
+        "https://stream.fastpix.io/d3fcdcdd-0608-4767-888d-c7dd5c077a04.m3u8",
+        title = "Video with skippable IMA ad",
+        imaAdTagUrl = SKIPPABLE_IMA_AD_TAG_URL,
     ),
     // For testing ad error tracking
     DummyData(
@@ -77,4 +112,6 @@ data class DummyData(
     var title: String? = null,
     /** The playlist carries HLS interstitials, played through HlsInterstitialsAdsLoader */
     var hasAds: Boolean = false,
+    /** An IMA ad tag (VAST or VMAP) to play this video's ads through IMA */
+    var imaAdTagUrl: String? = null,
 ) : Parcelable

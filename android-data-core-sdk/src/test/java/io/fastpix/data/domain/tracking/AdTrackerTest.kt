@@ -116,6 +116,76 @@ class AdTrackerTest {
     }
 
     @Test
+    fun `ad playing time never exceeds the ads' own length`() {
+        // QA's 65b11709: a 10 s and a 15 s ad from an asset list. The player said playing ~120 ms
+        // before the first ad moved, and the gaps between ads ran on the clock too: 25,101 of 25,000
+        val first = preroll.copy(assetId = "a:0", assetIndex = 0, assetDuration = 10_000L)
+        val second = preroll.copy(assetId = "a:1", assetIndex = 1, assetDuration = 15_000L)
+        ad(T.BREAK_START, first)
+        ad(T.PLAY, first)
+        content("playing")
+        advance(10_134)
+        ad(T.ENDED, first)
+        advance(14) // adEnded to the next adPlay: no ad on screen
+        ad(T.PLAY, second)
+        advance(7)
+        ad(T.IMPRESSION, second)
+        advance(14_940)
+        ad(T.ENDED, second)
+        advance(5)
+        ad(T.BREAK_END, second)
+
+        // 10,000 (held to the first ad's length) + 7 + 14,940, never the 14 ms with no ad open
+        assertEquals(24_947L, count(AdTracker.PLAYING_TIME))
+    }
+
+    @Test
+    fun `an asset-list preroll takes its asset host from its first ad`() {
+        // When an asset list's break starts only the list is known, not its ads' assets
+        val listBreak = preroll.copy(assetId = null, assetUrl = null, assetIndex = null)
+        ad(T.PREROLL_REQUESTED, listBreak)
+        ad(T.BREAK_START, listBreak)
+        assertNull(fields()[AdTracker.PREROLL_ASSET_HOSTNAME])
+        ad(T.PLAY)
+        content("playing")
+        val f = fields()
+
+        assertEquals(JsonPrimitive("adcdn.example.com"), f[AdTracker.PREROLL_ASSET_HOSTNAME])
+        assertEquals(JsonPrimitive("ads.example.com"), f[AdTracker.PREROLL_TAG_HOSTNAME])
+    }
+
+    @Test
+    fun `an ad that starts without its asset details takes them from its later events`() {
+        // Media3 starts an asset list's first ad while the list is still a placeholder: no asset
+        // URL or duration at adBreakStart and adPlay, both known from the next event on
+        val resolved = preroll.copy(assetId = "list:0", assetDuration = 10_000L)
+        val placeholder = resolved.copy(assetUrl = null, assetDuration = null)
+        ad(T.BREAK_START, placeholder)
+        ad(T.PLAY, placeholder)
+        content("playing")
+        advance(2_500)
+        val quartile = ad(T.FIRST_QUARTILE, resolved).single()
+        advance(7_634)
+        ad(T.ENDED, resolved)
+        val f = fields()
+
+        assertEquals(JsonPrimitive(10_000L), quartile.fields[AdTracker.ASSET_DURATION])
+        assertEquals(10_000L, count(AdTracker.PLAYING_TIME)) // 10,134 on the clock, held to the ad's length
+        assertEquals(JsonPrimitive("adcdn.example.com"), f[AdTracker.PREROLL_ASSET_HOSTNAME])
+    }
+
+    @Test
+    fun `a midroll's asset host is not the preroll's`() {
+        playPreroll()
+        val midroll = preroll.copy(breakId = "break-2", breakPosition = "midroll", timeOffset = 20_000L,
+            assetId = "mid-1", assetUrl = "https://othercdn.example.com/m.m3u8")
+        ad(T.BREAK_START, midroll, started = true)
+        ad(T.PLAY, midroll, started = true)
+
+        assertEquals(JsonPrimitive("adcdn.example.com"), fields()[AdTracker.PREROLL_ASSET_HOSTNAME])
+    }
+
+    @Test
     fun `a scheduled preroll that never fills is requested but not played`() {
         ad(T.PREROLL_SCHEDULED)
         ad(T.BREAK_START)
@@ -131,6 +201,49 @@ class AdTrackerTest {
         ad(T.PREROLL_REQUESTED)
         assertEquals(1L, count(AdTracker.PREROLL_REQUEST_COUNT))
         assertEquals(JsonPrimitive(1_000_000L), fields()[AdTracker.PREROLL_REQUEST_TIME])
+    }
+
+    @Test
+    fun `a preroll that failed and was tried again is timed from the try that played`() {
+        // First try: requested, then the network error ends the break before any ad plays
+        ad(T.PREROLL_REQUESTED)
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        advance(3_000)
+        ad(T.ERROR)
+        ad(T.BREAK_END)
+        // The app retries 15 s later and the preroll plays
+        advance(15_000)
+        val retryAt = now
+        playPreroll()
+
+        val f = fields()
+        assertEquals(JsonPrimitive(retryAt), f[AdTracker.PREROLL_REQUEST_TIME])
+        assertEquals(JsonPrimitive(800L), f[AdTracker.PREROLL_LOAD_TIME])
+        assertEquals(2L, count(AdTracker.PREROLL_REQUEST_COUNT))
+    }
+
+    @Test
+    fun `an ad reached by a seek while paused plays only once the viewer presses play`() {
+        content("playing")
+        content("pause")
+        content("seeking")
+        val entered = ad(T.BREAK_START) + ad(T.PLAY) + ad(T.IMPRESSION)
+        assertEquals(listOf(T.BREAK_START, T.PLAY), entered.map { it.type })
+        // On screen but paused: no impression yet, and a break waiting on the viewer never times out
+        assertNull(count(AdTracker.IMPRESSION_COUNT))
+        assertNull(AdTracker.watchdogDeadline())
+        advance(60_000)
+        assertTrue(AdTracker.checkWatchdog().isEmpty())
+
+        val resumed = content("play") + content("playing")
+        assertEquals(listOf(T.PLAYING), resumed.map { it.type })
+        assertEquals(1L, count(AdTracker.IMPRESSION_COUNT))
+        advance(10_000)
+        assertEquals(listOf(T.ENDED), ad(T.ENDED).map { it.type })
+        assertEquals(listOf(T.BREAK_END), ad(T.BREAK_END).map { it.type })
+        // The minute spent paused on the ad is not ad playing time
+        assertEquals(10_000L, count(AdTracker.PLAYING_TIME))
     }
 
     @Test
@@ -188,7 +301,7 @@ class AdTrackerTest {
     }
 
     @Test
-    fun `a failure after an impression is not a startup error`() {
+    fun `a later ad that fails before its first frame is a startup error`() {
         ad(T.BREAK_START)
         ad(T.PLAY)
         content("playing")
@@ -199,7 +312,8 @@ class AdTrackerTest {
 
         val f = fields()
         assertEquals(1L, count(AdTracker.ERROR_COUNT))
-        assertNull(f[AdTracker.STARTUP_ERROR_COUNT])
+        // Counted per ad: asset-2 never rendered, though asset 1 had
+        assertEquals(1L, count(AdTracker.STARTUP_ERROR_COUNT))
         assertEquals(JsonPrimitive("403"), f[AdTracker.ERROR_CODE])
         assertEquals(JsonPrimitive("media3-hls"), f[AdTracker.ERROR_SOURCE])
         assertEquals(JsonPrimitive(false), f[AdTracker.ERROR_FATAL])
@@ -248,7 +362,8 @@ class AdTrackerTest {
         assertEquals(1L, count(AdTracker.BREAK_COUNT))
         assertEquals(1L, count(AdTracker.ERROR_COUNT))
         assertEquals(1L, count(AdTracker.BREAK_ERROR_COUNT))
-        assertNull(fields()[AdTracker.STARTUP_ERROR_COUNT]) // the break had rendered an ad
+        // asset-2 failed before its first frame: a startup error, even though the break had rendered an ad
+        assertEquals(1L, count(AdTracker.STARTUP_ERROR_COUNT))
     }
 
     @Test
@@ -308,15 +423,13 @@ class AdTrackerTest {
     }
 
     @Test
-    fun `a break that never closes is settled at its deadline`() {
+    fun `a break that never closes is settled once it stops making progress`() {
         ad(T.BREAK_START, preroll.copy(breakDuration = 10_000L))
         ad(T.PLAY)
         ad(T.ERROR)
-        advance(AdTracker.breakTimeout(10_000L)) // 2 x 10s + 30s
+        advance(AdTracker.BREAK_NO_PROGRESS_TIMEOUT_MS)
         assertFalse(AdTracker.isBreakActive())
         assertEquals(1L, count(AdTracker.ERROR_COUNT))
-        assertEquals(120_000L, AdTracker.breakTimeout(null))
-        assertEquals(120_000L, AdTracker.breakTimeout(100_000L))
     }
 
     @Test
@@ -328,10 +441,12 @@ class AdTrackerTest {
         advance(2_000) // still the content frame, the ad is loading
         content("playing")
         advance(3_000)
-        content("buffering")
+        // A stall as the SDK applies it: the names it dispatches, then the buffering builders
+        content("buffering_start")
+        AdTracker.onBufferingStart()
         advance(1_000) // buffering is not playing time
-        content("buffered")
-        content("playing")
+        content("buffering_end")
+        AdTracker.onBufferingEnd()
         advance(4_000)
         ad(T.BREAK_END)
         advance(10_000) // content again
@@ -347,12 +462,45 @@ class AdTrackerTest {
         assertFalse(AdTracker.onBufferingEnd())
 
         ad(T.BREAK_START)
+        ad(T.PLAY)
+        ad(T.IMPRESSION)
         assertTrue(AdTracker.onBufferingStart())
         advance(700)
         assertTrue(AdTracker.onBufferingEnd())
 
         assertEquals(1L, count(AdTracker.REBUFFER_COUNT))
         assertEquals(700L, count(AdTracker.REBUFFER_DURATION))
+    }
+
+    @Test
+    fun `a stall before the ad's first frame is the ad loading, not a rebuffer`() {
+        // The QA view: adPlay, then a 27 ms stall, then adPlaying
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        assertTrue("still the ad's, not a content rebuffer", AdTracker.onBufferingStart())
+        assertTrue(AdTracker.isAdStallOpen())
+        advance(27)
+        assertTrue(AdTracker.onBufferingEnd())
+        assertFalse(AdTracker.isAdStallOpen())
+        assertNull(count(AdTracker.REBUFFER_COUNT))
+        assertNull(count(AdTracker.REBUFFER_DURATION))
+
+        // Once on screen, a stall is a rebuffer
+        ad(T.IMPRESSION)
+        assertTrue(AdTracker.onBufferingStart())
+        advance(500)
+        assertTrue(AdTracker.onBufferingEnd())
+        assertEquals(1L, count(AdTracker.REBUFFER_COUNT))
+        assertEquals(500L, count(AdTracker.REBUFFER_DURATION))
+    }
+
+    @Test
+    fun `a load stall still open when the break ends does not hold on to content's buffered`() {
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        AdTracker.onBufferingStart()
+        ad(T.BREAK_END)
+        assertFalse(AdTracker.isAdStallOpen())
     }
 
     @Test
@@ -365,6 +513,75 @@ class AdTrackerTest {
         val summary = PlaybackTracker.summary()
         assertEquals(3_000L, summary.pausedDuration)
         assertEquals(0L, summary.contentPausedDuration)
+    }
+
+    @Test
+    fun `a pause carried from a skipped ad into content counts as content paused from the break's end`() {
+        // QA view 0a491a53: preroll paused, skipped while paused, content stayed paused for 20 s
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        content("playing")
+        PlaybackTracker.onPause()
+        content("pause")
+        advance(2_000)
+        ad(T.SKIPPED)
+        ad(T.BREAK_END)
+        assertTrue(AdTracker.isViewerPaused())
+        PlaybackTracker.onBreakEndedPaused()
+        advance(20_000)
+        PlaybackTracker.onPlay()
+
+        val summary = PlaybackTracker.summary()
+        assertEquals(22_000L, summary.pausedDuration)
+        assertEquals(20_000L, summary.contentPausedDuration)
+    }
+
+    @Test
+    fun `a pause right after the break ended is content paused time`() {
+        // QA view 8b4ebb12: the 0:40 break ended, and content failed and paused 31 ms later
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        content("playing")
+        ad(T.SKIPPED)
+        ad(T.BREAK_END)
+        advance(31)
+        PlaybackTracker.onPause()
+        advance(6_508)
+        PlaybackTracker.onPlay()
+
+        val summary = PlaybackTracker.summary()
+        assertEquals(6_508L, summary.pausedDuration)
+        assertEquals(6_508L, summary.contentPausedDuration)
+    }
+
+    @Test
+    fun `a break that ends while playing leaves the viewer not paused`() {
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        content("playing")
+        ad(T.ENDED)
+        ad(T.BREAK_END)
+        assertFalse(AdTracker.isViewerPaused())
+    }
+
+    @Test
+    fun `resuming a paused ad is not a content play`() {
+        PlaybackTracker.onPlay() // the view's play
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        ad(T.IMPRESSION)
+        PlaybackTracker.onPause()
+        assertEquals(1, PlaybackTracker.onPlay()) // the ad resumes
+        ad(T.BREAK_END)
+        advance(AdTracker.BREAK_CLEAR_DELAY_MS)
+        PlaybackTracker.onPause()
+        assertEquals(2, PlaybackTracker.onPlay()) // the content resumes
+    }
+
+    @Test
+    fun `a view's first play counts even inside a preroll`() {
+        ad(T.BREAK_START)
+        assertEquals(1, PlaybackTracker.onPlay())
     }
 
     @Test
@@ -397,14 +614,14 @@ class AdTrackerTest {
         val f = fields()
         assertEquals(1L, count(AdTracker.REQUEST_COUNT))
         assertEquals(JsonPrimitive("req-1"), f[AdTracker.REQUEST_ID])
-        assertEquals(JsonPrimitive(0), f[AdTracker.RESPONSE_COUNT]) // a no-fill is reported, not omitted
+        assertEquals(JsonPrimitive(0), f[AdTracker.RESPONSE_COUNT]) // ads returned: a no-fill is reported as 0, not omitted
         // VAST details are view-level: not part of the per-event ad state
         assertNull(f[AdTracker.AD_ID])
 
         val reported = AdTracker.viewDetails(adData = null, includeReported = true)
         assertEquals(JsonPrimitive("vast-1"), reported[AdTracker.AD_ID])
         assertEquals(JsonPrimitive("w1,w2"), reported[AdTracker.WRAPPER_ID])
-        assertEquals(JsonPrimitive(5.0), reported[AdTracker.SKIP_TIME_OFFSET])
+        assertEquals(JsonPrimitive(5_000L), reported[AdTracker.SKIP_TIME_OFFSET])
     }
 
     @Test

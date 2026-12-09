@@ -1,5 +1,6 @@
 package io.fastpix.data.storage
 
+import io.fastpix.data.domain.model.events.AdEvent
 import io.fastpix.data.domain.model.events.PlayEvent
 import io.fastpix.data.domain.model.events.ViewBeginEvent
 import io.fastpix.data.domain.model.events.ViewCompletedEvent
@@ -84,6 +85,42 @@ class StoredEventCompatibilityTest {
         assertFalse(resent.containsKey("zzfuturekey"))
         assertFalse(resent.containsKey("plnewstate"))
         assertEquals(JsonPrimitive(EventJsonCodec.FORMAT_VERSION), resent[EventJsonCodec.FORMAT_VERSION_KEY])
+    }
+
+    @Test
+    fun `an ad event stored by this version survives reload unchanged`() {
+        val event = AdEvent(viewId = "view-1", viewSequenceNumber = "7", eventName = "adPlaying").apply {
+            trackedFields = JsonObject(
+                mapOf(
+                    FastPixParameterKey.VIEW_AD_ATTEMPT_ID.wireKey to JsonPrimitive("ad-mid-1~2:0:0"),
+                    FastPixParameterKey.VIEW_AD_ATTEMPT_COUNT.wireKey to JsonPrimitive(0L),
+                    FastPixParameterKey.VIEW_AD_RESUMED.wireKey to JsonPrimitive(false),
+                )
+            )
+        }
+        val stored = EventJsonCodec.serialize(event)!!
+        val reloaded = EventJsonCodec.serialize(EventJsonCodec.deserialize(stored)!!)!!
+
+        // A retry resends the same payload, measured zeros included, so the backend can deduplicate it
+        assertEquals(parse(stored), parse(reloaded))
+    }
+
+    @Test
+    fun `an event type this version does not know is kept as its stored wire JSON`() {
+        val stored = """{"evna":"adfuture","veid":"view-1","vavz":{"x":1},"_sv":2}"""
+        assertNull(EventJsonCodec.deserialize(stored))
+
+        val raw = EventJsonCodec.deserializeForUpload(stored)!!
+        assertEquals("adfuture", raw.eventName)
+        // Re-stored (a failed batch put back) with nothing lost
+        assertEquals(parse(stored) - "_sv", parse(EventJsonCodec.serialize(raw)!!) - "_sv")
+    }
+
+    @Test
+    fun `a row that is not an event is corrupt`() {
+        assertNull(EventJsonCodec.deserializeForUpload("""{"evna":"pl"""))
+        assertNull(EventJsonCodec.deserializeForUpload("""[1,2]"""))
+        assertNull(EventJsonCodec.deserializeForUpload("""{"foo":"bar"}"""))
     }
 
     @Test

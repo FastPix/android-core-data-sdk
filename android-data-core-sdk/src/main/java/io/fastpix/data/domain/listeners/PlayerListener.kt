@@ -7,6 +7,14 @@ import io.fastpix.data.domain.model.ErrorModel
 interface PlayerListener {
     fun playerHeight(): Int?
     fun playerWidth(): Int?
+
+    /**
+     * Screen pixels per unit of [playerWidth] and [playerHeight]: Android's display density when
+     * they are reported in dp. Upscaling and downscaling compare the player's size on screen, in
+     * pixels, with the video's size in pixels. Null (the default) when they are already in pixels
+     */
+    fun playerPixelDensity(): Float? = null
+
     fun videoSourceWidth(): Int?
     fun videoSourceHeight(): Int?
     fun playHeadTime(): Int?
@@ -97,4 +105,11 @@ interface PlayerListener {
 
     /** The current ad, or null when no ad is active */
     fun currentAd(): AdModel? = null
+
+    /**
+     * Position within the ad now playing, in milliseconds (Media3: currentPosition while
+     * isPlayingAd), or null when no ad is playing or it is not known. Lets the SDK tell an ad that
+     * is advancing from one frozen in the playing state
+     */
+    fun adPlayheadTime(): Long? = null
 }

@@ -5,6 +5,7 @@ import io.fastpix.data.domain.state.SessionService
 import io.fastpix.data.utils.Utils
 import io.fastpix.data.sdkBuild.SDKBuildConfig
 import io.fastpix.data.di.DependencyContainer
+import io.fastpix.data.domain.tracking.PlayerViewCounter
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -100,6 +101,8 @@ class ViewBeginEvent(
     @SerialName("vddyrgty") var videoDynamicRangeType: String? = null,
     @SerialName("vedmle") var viewDrmLevel: String? = null,
     @SerialName("vecnegpf") var viewCdnEdgePop: String? = null,
+    /** player_view_count: the views started on this player, this one included */
+    @SerialName("plveco") var playerViewCount: Int? = null,
 ) : BaseEvent
 
 object ViewBeginEventBuilder {
@@ -121,6 +124,7 @@ object ViewBeginEventBuilder {
             playerInstanceId = base.playerInstanceId,
             viewWatchTime = base.viewWatchTime,
             connectionType = base.connectionType,
+            playerViewCount = PlayerViewCounter.count.takeIf { it > 0 },
             eventName = "viewBegin",
             viewBegin = base.viewerTimeStamp,
             isPlayerFullScreen = base.isPlayerFullScreen,

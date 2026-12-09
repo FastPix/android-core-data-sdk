@@ -1,7 +1,7 @@
 # FastPix Android Data Core SDK
 
 [![License](https://img.shields.io/badge/License-Proprietary-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.3.2-green.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.3-green.svg)](CHANGELOG.md)
 [![Min SDK](https://img.shields.io/badge/minSdk-24-orange.svg)](build.gradle.kts)
 
 The FastPix Android Data Core SDK serves as the foundational layer for integrating video playback
@@ -56,7 +56,7 @@ Add the dependency to your app's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("io.fastpix.data:core:1.3.2")
+    implementation("io.fastpix.data:core:1.3.3")
 }
 ```
 
@@ -279,12 +279,14 @@ fastPixSDK.dispatchEvent(PlayerEventType.error)
 
 ### 4. Clean Up
 
-Release SDK resources when done:
+Release SDK resources when done, before the player and any ads loader: ending the view reads the player (position, ad schedule) to fill `viewCompleted`.
 
 ```kotlin
 override fun onDestroy() {
     super.onDestroy()
-    fastPixSDK.release()
+    fastPixSDK.release()   // first
+    adsLoader.release()
+    player.release()
 }
 ```
 
@@ -365,7 +367,7 @@ The view's ad details, passed in `SDKConfiguration.adData` from your ad server o
 | `partner`            | `veadrt`     | Ad partner                                   |
 | `dealId`             | `veaddlid`   | Deal ID                                      |
 | `clickUrl`           | `veadlkur`   | Click-through URL                            |
-| `skipTimeOffset`     | `veadkptiof` | Seconds until the ad can be skipped          |
+| `skipTimeOffset`     | `veadkptiof` | Seconds until the ad can be skipped; sent in ms |
 | `wrapperAdIds`       | `veadwrid`   | Wrapper chain ad IDs, sent comma-separated   |
 | `wrapperCreativeIds` | `veadwrcrdi` | Wrapper chain creative IDs, comma-separated  |
 | `wrapperSystems`     | `veadwrym`   | Wrapper chain ad systems, comma-separated    |
@@ -410,7 +412,7 @@ Both header and query modes work, with any CDN.
 
 ### Ads
 
-Ads are measured the same way as the Web SDK. Dispatch the ad events below, and return the ad they are about from `PlayerListener.currentAd()` while each one is dispatched. The SDK keeps the ad state and sends the ad parameters on the regular events: all of them on `viewBegin` and `viewCompleted`, otherwise each one on the next event after it changes. The ad events themselves are not sent yet, until the collector accepts them.
+Ads are measured the same way as the Web SDK. Dispatch the ad events below, and return the ad they are about from `PlayerListener.currentAd()` while each one is dispatched. The SDK keeps the ad state and sends the ad parameters on the regular events: all of them on `viewBegin` and `viewCompleted`, otherwise each one on the next event after it changes. The ad events themselves are sent too.
 
 | Event | When |
 |---|---|
@@ -421,11 +423,19 @@ Ads are measured the same way as the Web SDK. Dispatch the ad events below, and 
 | `adPlay` | An ad was selected: the attempt |
 | `adPlaying`, `adImpression` | The ad rendered, if the content player raised no `playing` for it |
 | `adEnded` | The ad played to its end (not skipped) |
-| `adError` | An ad failed (`errorCode`, `errorMessage`, `errorSource`, `errorFatal`) |
+| `adError` | An ad failed (`errorCode`, `errorMessage`, `errorSource`, `errorFatal`). Sent with no break open (the ads failed to load before the break started), the SDK reports it as a failed break of its own: `adBreakStart`, `adError`, `adBreakEnd`. Don't then open the same break again |
+| `adFirstQuartile`, `adMidpoint`, `adThirdQuartile` | The ad source reported 25, 50 or 75 percent |
+| `adSkipped` | The ad source reported a skip. Never infer one |
+| `adCanceled` | The ad was left by a seek or a source change |
 
 While a break is open, keep dispatching `play`, `playing`, `pause` and `buffering`. They carry `view_is_ad_playing = true`, and the SDK counts their time as ad time rather than content time. Seeks inside a break are dropped.
 
-With Media3, read breaks and ads from the player (`isPlayingAd`, `currentAdGroupIndex`, `currentAdIndexInAdGroup` and the period's `AdPlaybackState`), so IMA and HLS interstitials work the same way. The sample's `FastPixBaseMedia3Player` does this. It also takes VAST metadata from IMA (`onImaAdEvent`, `onImaAdError`) and asset-list requests from `HlsInterstitialsAdsLoader` (`hlsInterstitialsListener`). For HLS interstitials, use `HlsInterstitialsAdsLoader.AdsMediaSourceFactory`: `DefaultMediaSourceFactory` prepares the content lazily, and the interstitials never load.
+With Media3, read breaks and ads from the player (`isPlayingAd`, `currentAdGroupIndex`, `currentAdIndexInAdGroup` and the period's `AdPlaybackState`), so IMA and HLS interstitials work the same way. The sample's `FastPixBaseMedia3Player` does this. It also takes VAST metadata from IMA (`onImaAdEvent`, `onImaAdError`) and asset-list requests from `HlsInterstitialsAdsLoader` (`hlsInterstitialsListener`). Also set the loader on the adapter (`interstitialsAdsLoader`). Media3 1.11 loads one asset list at a time, and a seek made while one loads can leave the break it lands in waiting forever for its own list. With the loader set, the adapter reloads that break's list and the ad plays. For HLS interstitials, use `HlsInterstitialsAdsLoader.AdsMediaSourceFactory`: `DefaultMediaSourceFactory` prepares the content lazily, and the interstitials never load.
+
+How the sample reports ad lists that fail to load (`onAssetListLoadFailed`):
+- It sends `requestFailed` with the list's URL, so the `adRequest` is closed even when a later try loads the list.
+- A pre-roll's failure is sent at once as `adError`, which the SDK turns into one failed break. The break is found from the playlist, since the player may not have its ad schedule yet.
+- A later break's failure is held until content reaches the break (Media3 loads lists well ahead), and dropped if a retry loads the list. If the viewer leaves while content is stopped at that break, it is sent on release, before `viewCompleted`. Held failures are cleared when Media3 starts the loader again (`onStart`), not when it stops: Media3 also stops it when content stops with an error.
 
 ### ErrorModel
 
@@ -448,6 +458,7 @@ The SDK also tracks, without any input from you:
 - `vepyco`: play count, sent on `play` and `viewCompleted`.
 - `veevco`: events in the view that the SDK accepted, sent on `viewCompleted`.
 - `velarbstti`: last rebuffer start time, sent on `buffering` and `viewCompleted`.
+- `verbdu`: total rebuffer time in ms. A content stall still open when the view ends is counted up to then, in the duration and the count; an ad's stall is the ad's.
 - `vemaphps`: the furthest content position reached in the view, in ms, sent on `pulse`, `pause`, `ended` and `viewCompleted`. Seeking back doesn't lower it. Not sent for live.
 
 ### CustomDataDetails
@@ -464,7 +475,7 @@ The SDK tracks the following player events:
 - **`playing`** - Video is actively playing
 - **`pause`** - Playback paused
 - **`seeking`** - Seek operation started
-- **`seeked`** - Seek operation completed
+- **`seeked`** - Seek operation completed. If a fatal error ends a seek, the SDK sends `seeked` just before `error`
 - **`buffering`** - Buffering started
 - **`buffered`** - Buffering completed
 - **`variantChanged`** - Quality/variant changed

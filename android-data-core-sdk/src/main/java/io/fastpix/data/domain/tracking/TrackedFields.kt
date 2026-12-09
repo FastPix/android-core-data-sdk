@@ -35,7 +35,12 @@ object TrackedFields {
      * [eventPlayheadMs] is the playhead the event itself reports. On seeking it is the position
      * the seek left, which the player no longer reports by the time the event is built
      */
-    fun prepare(config: SDKConfiguration, eventName: String, eventPlayheadMs: Int? = null): Prepared {
+    fun prepare(
+        config: SDKConfiguration,
+        eventName: String,
+        eventPlayheadMs: Int? = null,
+        adRow: AdTracker.AdRow? = null,
+    ): Prepared {
         val isLive = config.playerListener.isLive()
         PlayheadTracker.observe(eventPlayheadMs, isLive)
         PlayheadTracker.observe(config.playerListener.playHeadTime(), isLive)
@@ -53,14 +58,16 @@ object TrackedFields {
         } else {
             emptyMap()
         }
-        val ads = when (eventName) {
-            VIEW_BEGIN -> AdTracker.beginView()
-            VIEW_COMPLETED -> null
+        val ads = when {
+            adRow != null -> null
+            eventName == VIEW_BEGIN -> AdTracker.beginView()
+            eventName == VIEW_COMPLETED -> null
             else -> AdTracker.changes()
         }
-        val adFields = when (eventName) {
-            VIEW_BEGIN -> ads?.fields.orEmpty() + AdTracker.viewDetails(config.adData, includeReported = false)
-            VIEW_COMPLETED -> AdTracker.completed() + AdTracker.viewDetails(config.adData, includeReported = true)
+        val adFields = when {
+            adRow != null -> adRow.fields
+            eventName == VIEW_BEGIN -> ads?.fields.orEmpty() + AdTracker.viewDetails(config.adData, includeReported = false)
+            eventName == VIEW_COMPLETED -> AdTracker.completed() + AdTracker.viewDetails(config.adData, includeReported = true)
             else -> ads?.fields.orEmpty()
         }
         val playingTime = if (eventName == VARIANT_CHANGED || eventName == VIEW_COMPLETED) {
@@ -72,7 +79,8 @@ object TrackedFields {
         if (eventName == VIEW_COMPLETED) fields = fields - FastPixParameterKey.STRIPPED_ON_COMPLETED
         return Prepared(fields.takeIf { it.isNotEmpty() }?.let(::JsonObject)) {
             playerState?.let(PlayerStateTracker::commit)
-            ads?.let(AdTracker::commit)
+            ads?.let { AdTracker.commit(it) }
+            adRow?.let { AdTracker.commit(it) }
             playingTime[RenditionTracker.PLAYING_TIME]?.content?.toLongOrNull()
                 ?.let(RenditionTracker::commitPlayingTime)
         }

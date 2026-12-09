@@ -44,8 +44,19 @@ object PlaybackTracker {
     private var playbackFailed = false
     private var playbackBusinessException: Boolean? = null
     private var startupBusinessException: Boolean? = null
+    private var heldTimeToFirstFrame: Long? = null
+
+    /** Time to first frame measured on a playing that was not sent; the next playing sent carries it */
+    fun holdTimeToFirstFrame(ms: Long) = synchronized(lock) {
+        heldTimeToFirstFrame = ms
+    }
+
+    fun takeHeldTimeToFirstFrame(): Long? = synchronized(lock) {
+        heldTimeToFirstFrame.also { heldTimeToFirstFrame = null }
+    }
 
     fun reset() = synchronized(lock) {
+        heldTimeToFirstFrame = null
         pauseStartedAt = null
         pauseDuringAd = false
         pausedDuration = 0L
@@ -77,20 +88,36 @@ object PlaybackTracker {
         ended = true
     }
 
-    /** Play or resume; returns the updated play count */
+    /**
+     * Play or resume; returns the updated play count. Resuming a paused ad is the ad's play (its
+     * adPlay row), not the content's, so a play inside a break counts only when it is the view's first
+     */
     fun onPlay(): Int = synchronized(lock) {
         closePause()
         pausedBeforeSeek = false
         ended = false
-        ++playedCount
+        if (playedCount == 0 || !AdTracker.isInsideBreak()) ++playedCount
+        playedCount
     }
 
-    /** Playing inside an ad break is the ad, not the content starting */
+    /** Playing inside an ad break is the ad, not the content starting; after adBreakEnd it is the content */
     fun onPlaying() = synchronized(lock) {
         closePause()
         pausedBeforeSeek = false
         ended = false
-        if (!AdTracker.isBreakActive()) hasStarted = true
+        if (!AdTracker.isInsideBreak()) hasStarted = true
+    }
+
+    /**
+     * The break ended with the viewer still paused (an ad skipped while paused): the pause so far
+     * was the ad's, and from here it is content's
+     */
+    fun onBreakEndedPaused() = synchronized(lock) {
+        if (seeking || ended) return@synchronized
+        if (pauseStartedAt != null && !pauseDuringAd) return@synchronized
+        closePause()
+        pauseStartedAt = Utils.currentTimeStamp()
+        pauseDuringAd = false
     }
 
     /** A pause open when the seek starts counts up to here and resumes at seeked */
@@ -101,10 +128,19 @@ object PlaybackTracker {
         closePause()
     }
 
+    /** True while a seek is open that the viewer started with playback paused */
+    fun isSeekFromPause(): Boolean = synchronized(lock) { seeking && pausedBeforeSeek }
+
     fun onSeeked() = synchronized(lock) {
         if (!seeking) return@synchronized
         seeking = false
         if (pausedBeforeSeek) startPause()
+        pausedBeforeSeek = false
+    }
+
+    /** A fatal error ended the open seek, if its seeked was not sent before: the pause after the error counts */
+    fun onSeekEndedByError() = synchronized(lock) {
+        seeking = false
         pausedBeforeSeek = false
     }
 
@@ -164,7 +200,8 @@ object PlaybackTracker {
     private fun startPause() {
         if (pauseStartedAt == null) {
             pauseStartedAt = Utils.currentTimeStamp()
-            pauseDuringAd = AdTracker.isBreakActive()
+            // Not isBreakActive(): a pause just after adBreakEnd is content's (content failing to load there)
+            pauseDuringAd = AdTracker.isInsideBreak()
         }
     }
 

@@ -1,48 +1,40 @@
 package io.fastpix.data.domain.wallclock
 
-import android.util.Log
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-
+/**
+ * The view's watch time: how long it has been running (playing, buffering or starting up) since
+ * it began, not counting pauses. Measured from a monotonic clock, so it is exact to the
+ * millisecond: counting fixed ticks lost the part-tick at every pause and drifted behind
+ */
 object ViewWatchCounter {
-    private const val intervalMillis: Long = 250L
-    private var job: Job? = null
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lock = Any()
+    private var accumulatedMs = 0L
+    /** When the running stretch began, in [nowMs] time; null while paused */
+    private var runningSinceMs: Long? = null
 
-    private var _value: Long = 0
     val value: Long
-        get() = _value
+        get() = synchronized(lock) { accumulatedMs + runningMs() }
 
-
-    fun start() {
-        if (job?.isActive == true) return // Already running
-        job = scope.launch {
-            while (isActive) {
-                delay(intervalMillis)
-                _value += intervalMillis
-            }
-        }
+    fun start() = synchronized(lock) {
+        if (runningSinceMs == null) runningSinceMs = nowMs()
     }
 
-    fun pause() {
-        job?.cancel()
-        job = null
+    fun pause() = synchronized(lock) {
+        accumulatedMs += runningMs()
+        runningSinceMs = null
     }
 
-    fun reset() {
-        _value = 0
+    /** Back to zero; a counter that was running keeps running from here */
+    fun reset() = synchronized(lock) {
+        accumulatedMs = 0L
+        if (runningSinceMs != null) runningSinceMs = nowMs()
     }
 
-    fun destroy() {
-        pause()
-        _value = 0
-        scope.cancel()
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun destroy() = synchronized(lock) {
+        accumulatedMs = 0L
+        runningSinceMs = null
     }
+
+    private fun runningMs(): Long = runningSinceMs?.let { (nowMs() - it).coerceAtLeast(0L) } ?: 0L
+
+    private fun nowMs(): Long = System.nanoTime() / 1_000_000L
 }

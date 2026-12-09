@@ -19,6 +19,25 @@ data class BandwidthModel(
      */
     var cmcdPayload: String? = null,
 ) {
+    // The request's timing and size, sent on requestCompleted for request latency, throughput and
+    // bitrate. Declared here, not in the constructor, so the 1.3.2 constructor and copy keep their
+    // signatures; copy() does not carry them
+
+    /** When the request started, in epoch ms */
+    var requestStart: Long? = null
+
+    /** When the response started arriving (its first byte), in epoch ms */
+    var requestResponseStart: Long? = null
+
+    /** When the response finished, in epoch ms */
+    var requestResponseEnd: Long? = null
+
+    /** Bytes received */
+    var requestBytesLoaded: Long? = null
+
+    /** The bitrate the playlist declares for the rendition this request belongs to, in bits/s */
+    var requestLabeledBitrate: Int? = null
+
     /**
      * Binary compatibility with SDK 1.3.1: the constructor as 1.3.1 compiled it. Hidden from source.
      * The parameter list is the 1.3.1 signature and cannot be shortened

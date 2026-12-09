@@ -25,6 +25,11 @@
             android:supportsPictureInPicture="true" />
 
 
+        <!-- QA's own ad breaks (HLS interstitials), opened from "Custom ads" in the list -->
+        <activity
+            android:name=".ui.main.AdBuilderActivity"
+            android:exported="false" />
+
         <activity
             android:name=".ui.main.VideoListScreen"
             android:exported="true">

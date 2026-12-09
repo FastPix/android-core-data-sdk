@@ -1,5 +1,6 @@
 package io.fastpix.data.domain.model.events
 
+import io.fastpix.data.domain.tracking.AdTracker
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.domain.tracking.RenditionTracker
 import io.fastpix.data.domain.wallclock.ViewWatchCounter
@@ -77,6 +78,17 @@ data class BaseEventData(
 object BaseEventFactory {
     const val EMPTY_STRING = ""
 
+    /**
+     * What every event records about the player as it happens. Also run for an event that is
+     * applied but not sent, so view metrics do not depend on which events are sent
+     */
+    fun observe(configService: SDKConfiguration) {
+        if (configService.playerListener.isFullScreen() == true) {
+            DependencyContainer.getSDKStateService().updateFullScreenUsed()
+        }
+        RenditionTracker.observe(configService)
+    }
+
     fun create(configService: SDKConfiguration): BaseEventData {
         val sdkStateService = DependencyContainer.getSDKStateService()
         val sdkState = sdkStateService.sdkState.value
@@ -89,13 +101,15 @@ object BaseEventFactory {
         val playerSequenceNumber = sdkState.playerSequenceNumber
         val workSpaceId = configService.workspaceId
         val playerId = sdkState.playerId
-        val playHeadTime = (sdkState.playheadTimeOverride ?: playerObserver.playHeadTime()) ?: 0
+        // Content is frozen at the open break's cue while its ads play: every event sent inside the
+        // break (a canceled request, a rendition change, another break's ad list) reports the cue,
+        // as the break's own ad events do, not the position content resumes from
+        val playHeadTime = (sdkState.playheadTimeOverride
+            ?: AdTracker.openBreakOffset()?.toInt()
+            ?: playerObserver.playHeadTime()) ?: 0
         val viewWatchTime = ViewWatchCounter.value.toString()
         val connectionType = Utils.checkNetworkType() ?: sdkState.connectionType
-        if (playerObserver.isFullScreen() == true) {
-            sdkStateService.updateFullScreenUsed()
-        }
-        RenditionTracker.observe(configService)
+        observe(configService)
 
         return BaseEventData(
             workSpaceId = workSpaceId,

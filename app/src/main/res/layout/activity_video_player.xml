@@ -292,6 +292,25 @@
 
             </LinearLayout>
 
+            <!-- Skip for HLS interstitials that allow it (IMA draws its own). Above the player and its
+                 controls, and clear of the control bar, so it can always be tapped -->
+            <TextView
+                android:id="@+id/btn_skip_ad"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_alignParentEnd="true"
+                android:layout_alignParentBottom="true"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="72dp"
+                android:background="#B3000000"
+                android:paddingStart="16dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="10dp"
+                android:textColor="@android:color/white"
+                android:textSize="15sp"
+                android:visibility="gone" />
+
             <!-- Last in the box so it draws above the other overlays; visible until the first frame -->
             <ProgressBar
                 android:id="@+id/loader"

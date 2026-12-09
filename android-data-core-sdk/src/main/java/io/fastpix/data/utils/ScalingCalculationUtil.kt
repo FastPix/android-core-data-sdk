@@ -1,5 +1,7 @@
 package io.fastpix.data.utils
 
+import io.fastpix.data.domain.listeners.PlayerListener
+
 /**
  * Single Kotlin utility class for calculating video scaling percentages.
  * Calculates all four scaling parameters exactly as implemented in AdaptiveScalingMonitor.
@@ -221,36 +223,6 @@ class ScalingTracker {
         )
 
         
-        // Calculate with raw pixel dimensions (no density adjustment)
-        // This is what Mux might be using
-        val rawPlayerWidth = (playerWidth * 3.0).toInt()  // Assuming 3x density
-        val rawPlayerHeight = (playerHeight * 3.0).toInt()  // Assuming 3x density
-        
-        val rawWidthRatio = rawPlayerWidth.toDouble() / videoSourceWidth.toDouble()
-        val rawHeightRatio = rawPlayerHeight.toDouble() / videoSourceHeight.toDouble()
-        val rawMinRatio = minOf(rawWidthRatio, rawHeightRatio)
-        val rawDownscale = maxOf(0.0, 1.0 - rawMinRatio)
-
-        
-        // Calculate aspect-ratio adjusted dimensions (what Mux might be using)
-        val videoAspectRatio = videoSourceWidth.toDouble() / videoSourceHeight.toDouble()
-        val playerAspectRatio = playerWidth.toDouble() / playerHeight.toDouble()
-        
-        val (effectivePlayerWidth, effectivePlayerHeight) = if (playerAspectRatio > videoAspectRatio) {
-            // Player is wider - video will be letterboxed (black bars on sides)
-            val effectiveHeight = playerHeight
-            val effectiveWidth = (effectiveHeight * videoAspectRatio).toInt()
-            Pair(effectiveWidth, effectiveHeight)
-        } else {
-            // Player is taller - video will be pillarboxed (black bars on top/bottom)
-            val effectiveWidth = playerWidth
-            val effectiveHeight = (effectiveWidth / videoAspectRatio).toInt()
-            Pair(effectiveWidth, effectiveHeight)
-        }
-        
-        // Add extension function for formatting
-        fun Double.format(digits: Int): String = "%.${digits}f".format(this)
-
         // Update accumulated tracking variables
         currentMaxUpscale = result.maxUpscalePercentage
         currentMaxDownscale = result.maxDownscalePercentage
@@ -288,6 +260,16 @@ class ScalingTracker {
         totalDownscalingTimeWeighted = 0.0
         clearStoredIntervalData()
     }
+}
+
+/**
+ * The player's size on screen in pixels, as scaling compares it with the video's pixels: the
+ * reported size times [PlayerListener.playerPixelDensity]. A 360 dp wide player on a 3x screen is
+ * 1080 pixels wide; compared as 360 it read as a 65% downscale of a 1024 pixel video
+ */
+internal fun PlayerListener.playerPixelSize(): Pair<Int, Int> {
+    val density = playerPixelDensity()?.takeIf { it.isFinite() && it > 0f } ?: 1f
+    return Math.round((playerWidth() ?: 0) * density) to Math.round((playerHeight() ?: 0) * density)
 }
 
 /**

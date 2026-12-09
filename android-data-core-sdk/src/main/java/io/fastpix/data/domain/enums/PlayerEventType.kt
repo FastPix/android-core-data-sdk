@@ -21,8 +21,8 @@ enum class PlayerEventType {
     pulse,
 
     /*
-     * Ad events. The SDK tracks ads from these and sends the ad fields on the content events;
-     * the ad events themselves are not sent until the collector accepts them.
+     * Ad events. The SDK sends each as its own ad event (adBreakStart, adPlay, ...) and keeps the
+     * ad fields on the content events.
      */
 
     /** An ad request (tag, VMAP or asset list) left */
@@ -58,4 +58,22 @@ enum class PlayerEventType {
 
     /** The preroll was requested; only the first per view counts */
     prerollRequested,
+
+    /** The ad passed 25% of its duration */
+    adFirstQuartile,
+
+    /** The ad passed 50% of its duration */
+    adMidpoint,
+
+    /** The ad passed 75% of its duration */
+    adThirdQuartile,
+
+    /** The ad source reported that the viewer skipped the ad. Never inferred */
+    adSkipped,
+
+    /** The ad was left by a seek or a source change. Recorded only; never sent as an event */
+    adCanceled,
+
+    /** The viewer clicked through the ad (an ad SDK's click event) */
+    adClick,
 }

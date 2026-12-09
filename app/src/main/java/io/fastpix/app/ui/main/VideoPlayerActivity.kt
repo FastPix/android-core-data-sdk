@@ -29,6 +29,8 @@ import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
 import androidx.media3.common.C
+import kotlin.math.ceil
+import androidx.media3.common.Timeline
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -40,7 +42,11 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader
 import androidx.media3.exoplayer.ima.ImaAdsLoader
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.CmcdConfiguration
 import com.mux.stats.sdk.core.model.CustomerData
 import com.mux.stats.sdk.core.model.CustomerPlayerData
@@ -50,6 +56,7 @@ import com.mux.stats.sdk.muxstats.MuxDataSdk
 import com.mux.stats.sdk.muxstats.MuxStatsSdkMedia3
 import com.mux.stats.sdk.muxstats.monitorWithMuxData
 import io.fastpix.app.R
+import com.google.ads.interactivemedia.v3.api.AdEvent
 import io.fastpix.app.databinding.ActivityVideoPlayerBinding
 import io.fastpix.data.domain.model.CustomDataDetails
 import io.fastpix.data.domain.model.PlayerDataDetails
@@ -57,7 +64,11 @@ import io.fastpix.data.domain.model.VideoDataDetails
 import io.fastpix.data.domain.model.ViewerDataDetails
 import io.fastpix.data.domain.model.AdDataDetails
 import io.fastpix.data.domain.model.ApplicationDataDetails
+import io.fastpix.data.exo.AdSkipWindow
 import io.fastpix.data.exo.FastPixBaseMedia3Player
+import io.fastpix.data.exo.InterstitialSkip
+import io.fastpix.data.exo.PlayedBreaksAdsLoader
+import io.fastpix.data.exo.RequestTiming
 import java.util.Locale
 
 @OptIn(UnstableApi::class)
@@ -68,29 +79,40 @@ class VideoPlayerActivity : AppCompatActivity() {
     // Google IMA (client-side ads): ad events are forwarded to FastPix for the VAST metadata
     private val adsLoader: ImaAdsLoader by lazy {
         ImaAdsLoader.Builder(this)
-            .setAdEventListener { fastPixDataSDK?.onImaAdEvent(it) }
+            .setAdEventListener {
+                fastPixDataSDK?.onImaAdEvent(it)
+                // IMA's ad UI sits over the video and takes taps, so the player never sees them
+                if (it.type == AdEvent.AdEventType.TAPPED) toggleControlsOnTap()
+            }
             .setAdErrorListener { fastPixDataSDK?.onImaAdError(it) }
             .build()
     }
     // HLS interstitials (server-side ads in the playlist), as the Web SDK reads them through hls.js
     private val hlsAdsLoader: HlsInterstitialsAdsLoader by lazy { HlsInterstitialsAdsLoader(this) }
+    // Keeps ads already watched from playing again when a retry prepares the player again
+    private val playedBreaks by lazy { PlayedBreaksAdsLoader(hlsAdsLoader) }
+    private val requestTiming = RequestTiming()
     private val exoPlayer: ExoPlayer by lazy {
         // CMCD on: Media3 sends it as request headers, which FastPixBaseMedia3Player reads per request
-        val defaultFactory = DefaultMediaSourceFactory(this)
+        // RequestTiming times each request's first byte for requestCompleted
+        fun contentFactory() = DefaultMediaSourceFactory(DefaultDataSource.Factory(this).setTransferListener(requestTiming))
             .setCmcdConfigurationFactory(CmcdConfiguration.Factory.DEFAULT)
         // HLS interstitials need the content prepared up front, which only their own factory does;
-        // items without an ads configuration ("Video with Ads" is the only one) play as usual
-        val mediaSourceFactory = when (AD_MODE) {
-            AdMode.IMA -> defaultFactory.setLocalAdInsertionComponents({ adsLoader }, binding.playerView)
-            AdMode.NONE ->
-                HlsInterstitialsAdsLoader.AdsMediaSourceFactory(hlsAdsLoader, binding.playerView, defaultFactory)
-        }
-        ExoPlayer.Builder(this).setMediaSourceFactory(mediaSourceFactory).build()
+        // items without an ads configuration play as usual through it
+        val hlsFactory = playedBreaks.mediaSourceFactory(binding.playerView, contentFactory())
+        val imaFactory = contentFactory().setLocalAdInsertionComponents({ adsLoader }, binding.playerView)
+        ExoPlayer.Builder(this).setMediaSourceFactory(PerItemAdsMediaSourceFactory(imaFactory, hlsFactory)).build()
     }
     private var isFullscreen = false
     private var controlsVisible = true
     private val controlsHandler = Handler(Looper.getMainLooper())
     private val hideControlsRunnable = Runnable { hideControls() }
+    private val progressRunnable = Runnable { updateProgress() }
+    private val skipTicker = Runnable { updateSkipButton() }
+    /** Whether the player was in an ad at the last player event: entering one shows the controls once */
+    private var wasInAd = false
+    /** The custom controls are in their ad layout, see applyAdControls */
+    private var adControlsShown = false
     private var fastPixDataSDK: FastPixBaseMedia3Player? = null
     private var muxDataSdk: MuxStatsSdkMedia3<ExoPlayer>? = null
     private var videoModel: DummyData? = null
@@ -239,6 +261,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             applicationDataDetails = applicationDataDetails,
             viewerDataDetails = viewerDataDetails,
             adDataDetails = sampleAdDetails(),
+            requestTiming = requestTiming,
             errorClassifier = ::classifyPlayerError,
             // This screen draws its own controls (use_controller = false), and they are always enabled
             // The Controls switch: Media3's default controls report true, this screen's custom
@@ -246,9 +269,14 @@ class VideoPlayerActivity : AppCompatActivity() {
             controlsEnabled = { controlsOn },
             autoPlay = PlaybackTestOptions(this).autoPlay,
         )
-        if (AD_MODE == AdMode.IMA) fastPixDataSDK?.onAdsRequested(AD_TAG_URL)
+        imaAdTagFor(videoModel)?.let { fastPixDataSDK?.onAdsRequested(it) }
         // Asset-list requests, responses and failures of HLS interstitials ("Video with Ads")
-        fastPixDataSDK?.let { hlsAdsLoader.addListener(it.hlsInterstitialsListener) }
+        fastPixDataSDK?.let {
+            hlsAdsLoader.addListener(it.hlsInterstitialsListener)
+            // Lets the adapter reload a break whose asset list Media3 never loads after a seek
+            it.interstitialsAdsLoader = hlsAdsLoader
+            playedBreaks.isFailureReported = it::isBreakReportedFailed
+        }
     }
 
     /**
@@ -266,18 +294,30 @@ class VideoPlayerActivity : AppCompatActivity() {
         null
     }
 
-    /** The media item for [video]: HLS interstitials when it has ads, IMA ads on every video in IMA mode */
-    private fun mediaItemWithAds(video: DummyData?): MediaItem =
-        MediaItem.Builder()
+    /** The IMA ad tag [video] plays: its own, or the sample VMAP on every video in IMA mode */
+    private fun imaAdTagFor(video: DummyData?): String? =
+        if (AD_MODE == AdMode.IMA) AD_TAG_URL else video?.imaAdTagUrl
+
+    /** The media item for [video]: IMA ads when it has an ad tag, HLS interstitials when it has ads */
+    private fun mediaItemWithAds(video: DummyData?): MediaItem {
+        val imaAdTag = imaAdTagFor(video)
+        return MediaItem.Builder()
             .setUri(video?.url.orEmpty())
-            // A bundled playlist has no HTTP content type to tell Media3 it is HLS
-            .apply { if (video?.url?.startsWith("asset:") == true) setMimeType(MimeTypes.APPLICATION_M3U8) }
+            // A bundled or generated playlist has no HTTP content type to tell Media3 it is HLS
+            .apply {
+                val local = video?.url?.let { it.startsWith("asset:") || it.startsWith("file:") } == true
+                if (local) setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
             // Media3 sends the media ID as CMCD content ID (cid)
             .apply { video?.id?.let(::setMediaId) }
             .apply {
                 when {
-                    AD_MODE == AdMode.IMA ->
-                        setAdsConfiguration(MediaItem.AdsConfiguration.Builder(Uri.parse(AD_TAG_URL)).build())
+                    // A new ads ID each time, so a replay requests and plays the ads again
+                    imaAdTag != null -> setAdsConfiguration(
+                        MediaItem.AdsConfiguration.Builder(Uri.parse(imaAdTag))
+                            .setAdsId("ima-ads-${video?.id}-${System.nanoTime()}")
+                            .build()
+                    )
                     // Interstitials come from the playlist itself; the ads ID must be unique per item
                     video?.hasAds == true -> setAdsConfiguration(
                         MediaItem.AdsConfiguration.Builder(Uri.parse(HLS_INTERSTITIALS_URI))
@@ -287,71 +327,58 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
             }
             .build()
+    }
+
+    /**
+     * Plays each item through the ads loader its ads configuration names: IMA for an ad tag, HLS
+     * interstitials for [HLS_INTERSTITIALS_URI]; items without ads go through the HLS factory,
+     * which plays them as usual
+     */
+    private class PerItemAdsMediaSourceFactory(
+        private val ima: MediaSource.Factory,
+        private val hls: MediaSource.Factory,
+    ) : MediaSource.Factory {
+        override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory = apply {
+            ima.setDrmSessionManagerProvider(provider)
+            hls.setDrmSessionManagerProvider(provider)
+        }
+
+        override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy): MediaSource.Factory = apply {
+            ima.setLoadErrorHandlingPolicy(policy)
+            hls.setLoadErrorHandlingPolicy(policy)
+        }
+
+        override fun getSupportedTypes(): IntArray = hls.supportedTypes
+
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            val adTag = mediaItem.localConfiguration?.adsConfiguration?.adTagUri?.toString()
+            val factory = if (adTag != null && adTag != HLS_INTERSTITIALS_URI) ima else hls
+            return factory.createMediaSource(mediaItem)
+        }
+    }
 
     private fun setupPlayer() {
         // Set player to PlayerView
         binding.playerView.player = exoPlayer
         adsLoader.setPlayer(exoPlayer)
-        hlsAdsLoader.setPlayer(exoPlayer)
+        playedBreaks.setPlayer(exoPlayer)
         // Create MediaItem from URL, with ads
         val mediaItem = mediaItemWithAds(videoModel)
         // Listen before preparing, so the first buffering already shows the loader
         exoPlayer.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
-                    Player.STATE_BUFFERING -> {
-                        binding.loader.visibility = View.VISIBLE
-                        binding.nextEpisodeOverlay.visibility = View.GONE
-                        Log.d(TAG, "Player state: BUFFERING")
-                    }
+            override fun onPlaybackStateChanged(playbackState: Int) = onPlaybackState(playbackState)
 
-                    Player.STATE_READY -> {
-                        binding.loader.visibility = View.GONE
-                        binding.tvNetworkWaiting.visibility = View.GONE
-                        binding.nextEpisodeOverlay.visibility = View.GONE
-                        if (hadNetworkError) hadNetworkError = false
-                        updateDuration()
-                    }
+            override fun onIsPlayingChanged(isPlaying: Boolean) = onPlayingChanged(isPlaying)
 
-                    Player.STATE_ENDED -> {
-                        binding.loader.visibility = View.GONE
-                        if (hasNext()) {
-                            binding.nextEpisodeOverlay.visibility = View.VISIBLE
-                            showControls()
-                        }
-                    }
-                }
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                updatePlayPauseButton(isPlaying)
-                // Hide loader when video starts playing (especially after network recovery)
-                if (isPlaying) {
-                    binding.loader.visibility = View.GONE
-                    binding.tvNetworkWaiting.visibility = View.GONE
-                    if (hadNetworkError) {
-                        hadNetworkError = false
-                    }
-                }
-            }
-
-            // Audio and quality pickers appear only when there is something to pick
-            override fun onTracksChanged(tracks: Tracks) {
-                binding.ivAudioTracks.isVisible = tracks.groups
-                    .filter { it.type == C.TRACK_TYPE_AUDIO }
-                    .sumOf { group -> (0 until group.length).count { group.isTrackSupported(it) } } > 1
-                binding.ivVideoQuality.isVisible =
-                    tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 }
-                val subtitlesOn = tracks.groups.any {
-                    it.type == C.TRACK_TYPE_TEXT && it.isSelected &&
-                            it.getTrackFormat(0).selectionFlags and C.SELECTION_FLAG_FORCED == 0
-                }
-                binding.ivSubtitles.alpha = if (subtitlesOn) 1f else 0.5f
-            }
+            override fun onTracksChanged(tracks: Tracks) = updateTrackPickers(tracks)
 
             override fun onVolumeChanged(volume: Float) = updateVolumeUi()
 
-            override fun onEvents(player: Player, events: Player.Events) = updateLoader()
+            override fun onEvents(player: Player, events: Player.Events) {
+                updateLoader()
+                syncAdControls()
+                updateSkipButton()
+            }
         })
         // Set media item and prepare
         exoPlayer.setMediaItem(mediaItem)
@@ -359,60 +386,99 @@ class VideoPlayerActivity : AppCompatActivity() {
         exoPlayer.playWhenReady = PlaybackTestOptions(this).autoPlay
     }
 
-    private fun setupControls() {
-        binding.ivPlayPause.setOnClickListener {
-            exoPlayer.let { player ->
-                if (player.isPlaying) {
-                    player.pause()
-                } else {
-                    if (player.currentPosition >= player.duration) {
-                        player.seekTo(0)
-                    }
-                    player.play()
+    private fun onPlaybackState(playbackState: Int) {
+        when (playbackState) {
+            Player.STATE_BUFFERING -> {
+                binding.loader.visibility = View.VISIBLE
+                binding.nextEpisodeOverlay.visibility = View.GONE
+                Log.d(TAG, "Player state: BUFFERING")
+            }
+
+            Player.STATE_READY -> {
+                binding.loader.visibility = View.GONE
+                binding.tvNetworkWaiting.visibility = View.GONE
+                binding.nextEpisodeOverlay.visibility = View.GONE
+                hadNetworkError = false
+                updateDuration()
+            }
+
+            Player.STATE_ENDED -> {
+                binding.loader.visibility = View.GONE
+                if (hasNext()) {
+                    binding.nextEpisodeOverlay.visibility = View.VISIBLE
+                    showControls()
                 }
             }
-            startHideControlsTimer()
         }
+    }
+
+    private fun onPlayingChanged(isPlaying: Boolean) {
+        updatePlayPauseButton(isPlaying)
+        // Hide loader when video starts playing (especially after network recovery)
+        if (isPlaying) {
+            binding.loader.visibility = View.GONE
+            binding.tvNetworkWaiting.visibility = View.GONE
+            hadNetworkError = false
+        }
+    }
+
+    /** Audio and quality pickers appear only when there is something to pick */
+    private fun updateTrackPickers(tracks: Tracks) {
+        binding.ivAudioTracks.isVisible = tracks.groups
+            .filter { it.type == C.TRACK_TYPE_AUDIO }
+            .sumOf { group -> (0 until group.length).count { group.isTrackSupported(it) } } > 1
+        binding.ivVideoQuality.isVisible =
+            tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 }
+        val subtitlesOn = tracks.groups.any {
+            it.type == C.TRACK_TYPE_TEXT && it.isSelected &&
+                    it.getTrackFormat(0).selectionFlags and C.SELECTION_FLAG_FORCED == 0
+        }
+        binding.ivSubtitles.alpha = if (subtitlesOn) 1f else 0.5f
+    }
+
+    private fun togglePlayPause() {
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        } else {
+            if (exoPlayer.currentPosition >= exoPlayer.duration) exoPlayer.seekTo(0)
+            exoPlayer.play()
+        }
+        startHideControlsTimer()
+    }
+
+    private fun seekToPercent(progress: Int) {
+        val duration = exoPlayer.duration
+        if (duration != C.TIME_UNSET) exoPlayer.seekTo(progress * duration / 100)
+    }
+
+    /** Seek bar listener that holds the controls open while dragging and calls [onUserChange] for user drags */
+    private fun controlsSeekBarListener(onUserChange: (Int) -> Unit) =
+        object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) onUserChange(progress)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                controlsHandler.removeCallbacks(hideControlsRunnable)
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                startHideControlsTimer()
+            }
+        }
+
+    private fun setupControls() {
+        binding.ivPlayPause.setOnClickListener { togglePlayPause() }
         binding.ivBackwardSeek.setOnClickListener { seekBy(-SEEK_STEP_MS) }
         binding.ivForwardSeek.setOnClickListener { seekBy(SEEK_STEP_MS) }
 
-        binding.sbProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    exoPlayer.let { player ->
-                        val duration = player.duration
-                        if (duration != C.TIME_UNSET) {
-                            val position = (progress * duration / 100).toLong()
-                            player.seekTo(position)
-                        }
-                    }
-                }
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                controlsHandler.removeCallbacks(hideControlsRunnable)
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                startHideControlsTimer()
-            }
-        })
+        binding.sbProgress.setOnSeekBarChangeListener(controlsSeekBarListener(::seekToPercent))
 
         // player_muted, player_volume_level
         binding.ivVolume.setOnClickListener { toggleMute() }
-        binding.sbVolumeSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) exoPlayer.volume = progress / 100f
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                controlsHandler.removeCallbacks(hideControlsRunnable)
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                startHideControlsTimer()
-            }
-        })
+        binding.sbVolumeSlider.setOnSeekBarChangeListener(
+            controlsSeekBarListener { progress -> exoPlayer.volume = progress / 100f }
+        )
 
         binding.ivSubtitles.setOnClickListener { chooseSubtitles() }
         binding.ivAudioTracks.setOnClickListener { chooseAudioTrack() }
@@ -425,7 +491,9 @@ class VideoPlayerActivity : AppCompatActivity() {
         binding.playNextEpisodeButton.setOnClickListener { playNextEpisode() }
 
         binding.ivFullScreen.setOnClickListener { toggleFullscreen() }
-        binding.playerView.setOnClickListener { toggleControls() }
+        // PlayerView ignores taps when its own controls are off, so they reach the container
+        binding.playerContainer.setOnClickListener { toggleControls() }
+        binding.btnSkipAd.setOnClickListener { skipAd() }
         // The default controls' fullscreen button drives the same fullscreen as the custom one
         binding.playerView.setFullscreenButtonClickListener { toggleFullscreen() }
 
@@ -616,6 +684,13 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    /** A tap on the video that the player itself didn't receive (an IMA ad's) */
+    private fun toggleControlsOnTap() {
+        if (!controlsOn) return toggleControls()
+        val playerView = binding.playerView
+        if (playerView.isControllerFullyVisible) playerView.hideController() else playerView.showController()
+    }
+
     /** Custom controls only: Media3's default controls show and hide themselves */
     private fun toggleControls() {
         if (controlsOn) return
@@ -639,14 +714,102 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun setControlsVisible(visible: Boolean) {
+        val inAd = exoPlayer.isPlayingAd
         binding.playerControls.isVisible = visible
-        binding.playerTopControls.isVisible = visible
-        binding.episodeControls.isVisible = visible
+        // Subtitles, audio, quality, speed, PiP and episodes are for the content, not an ad
+        binding.playerTopControls.isVisible = visible && !inAd
+        binding.episodeControls.isVisible = visible && !inAd
+    }
+
+    /**
+     * During an ad the custom controls keep only what applies to it: play/pause, volume and
+     * fullscreen, with the ad's own time. An ad cannot be seeked, so the seek bar and the
+     * 10-second jumps are hidden, and the content's pickers and episode buttons with them
+     */
+    private fun applyAdControls(inAd: Boolean) {
+        if (inAd == adControlsShown) return
+        adControlsShown = inAd
+        binding.sbProgress.isVisible = !inAd
+        binding.ivBackwardSeek.isVisible = !inAd
+        binding.ivForwardSeek.isVisible = !inAd
+        setControlsVisible(controlsVisible)
+        // The time labels switch between the ad's duration and the content's
+        updateDuration()
+        // Back to content: the controls hide on their usual timer again
+        if (!inAd && controlsVisible) startHideControlsTimer()
     }
 
     private fun startHideControlsTimer() {
         controlsHandler.removeCallbacks(hideControlsRunnable)
         controlsHandler.postDelayed(hideControlsRunnable, 3000) // Hide after 3 seconds
+    }
+
+    /**
+     * An ad starting shows the controls once, so it can be paused and resumed (FastPix reports
+     * adPause and adPlaying). After that they behave as during content: they hide on their timer or
+     * when the viewer taps the video, so they never sit over the ad's skip button
+     */
+    private fun syncAdControls() {
+        val inAd = exoPlayer.isPlayingAd
+        val entered = inAd && !wasInAd
+        wasInAd = inAd
+        if (controlsOn) {
+            if (entered) binding.playerView.showController()
+            return
+        }
+        applyAdControls(inAd)
+        if (entered) showControls()
+    }
+
+    /**
+     * The playing HLS interstitial's skip window, see [InterstitialSkip]. Null for IMA ads, which
+     * draw their own button
+     */
+    private fun currentSkipWindow(): AdSkipWindow? {
+        if (!exoPlayer.isPlayingAd || exoPlayer.currentTimeline.isEmpty) return null
+        val hlsInterstitial = exoPlayer.currentMediaItem?.localConfiguration?.adsConfiguration
+            ?.adTagUri?.toString() == HLS_INTERSTITIALS_URI
+        if (!hlsInterstitial) return null
+        val period = exoPlayer.currentTimeline.getPeriod(exoPlayer.currentPeriodIndex, Timeline.Period())
+        val group = period.adPlaybackState.getAdGroup(exoPlayer.currentAdGroupIndex)
+        return InterstitialSkip.window(group, exoPlayer.currentAdIndexInAdGroup, exoPlayer.currentManifest)
+    }
+
+    /** Shows "Skip in N" until the ad can be skipped, then "Skip ad"; checked 4 times a second during an ad */
+    private fun updateSkipButton() {
+        controlsHandler.removeCallbacks(skipTicker)
+        val window = currentSkipWindow()
+        val positionMs = exoPlayer.currentPosition
+        val endMs = window?.durationMs?.let { window.offsetMs + it }
+        val button = binding.btnSkipAd
+        when {
+            window == null || (endMs != null && positionMs >= endMs) -> button.isVisible = false
+            positionMs < window.offsetMs -> {
+                button.text = "Skip in ${ceil((window.offsetMs - positionMs) / 1000.0).toInt()}"
+                button.isEnabled = false
+                button.alpha = 0.7f
+                button.isVisible = true
+            }
+            else -> {
+                button.text = "Skip ad  \u25B6"
+                button.isEnabled = true
+                button.alpha = 1f
+                button.isVisible = true
+            }
+        }
+        if (exoPlayer.isPlayingAd) controlsHandler.postDelayed(skipTicker, SKIP_CHECK_MS)
+    }
+
+    /**
+     * Skips the ad that is playing. Media3 gives each ad of an asset list the list's skip control,
+     * so the break goes on with its next ad (with its own skip countdown), and returns to the
+     * content after the last. FastPix reports adSkipped for the skipped ad, then the next ad's adPlay.
+     * Skipping means carry on: an ad skipped while paused resumes playback, as on YouTube
+     */
+    private fun skipAd() {
+        if (!binding.btnSkipAd.isEnabled) return
+        binding.btnSkipAd.isVisible = false
+        fastPixDataSDK?.skipCurrentAd() ?: hlsAdsLoader.skipCurrentAd()
     }
 
     private fun updatePlayPauseButton(isPlaying: Boolean) {
@@ -662,7 +825,8 @@ class VideoPlayerActivity : AppCompatActivity() {
                 binding.tvEndTime.text = formatTime(duration)
                 binding.sbProgress.max = 100
 
-                // Update progress periodically
+                // Update progress periodically; one loop only, as this runs again on every ad change
+                controlsHandler.removeCallbacks(progressRunnable)
                 updateProgress()
             }
         }
@@ -676,10 +840,11 @@ class VideoPlayerActivity : AppCompatActivity() {
             if (duration != C.TIME_UNSET) {
                 val progress = (currentPosition * 100 / duration).toInt()
                 binding.sbProgress.progress = progress
-                binding.tvStartTime.text = formatTime(currentPosition)
+                binding.tvStartTime.text =
+                    if (player.isPlayingAd) "Ad · ${formatTime(currentPosition)}" else formatTime(currentPosition)
 
                 // Schedule next update
-                controlsHandler.postDelayed({ updateProgress() }, 1000)
+                controlsHandler.postDelayed(progressRunnable, 1000)
             }
         }
     }
@@ -738,6 +903,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         // controls (player_controls_on = false)
         controlsOn = options.controlsOn
         binding.playerView.useController = controlsOn
+        // Media3 hides its controls during ads unless told otherwise; an ad must be pausable
+        binding.playerView.setControllerHideDuringAds(false)
         controlsVisible = !controlsOn
         setControlsVisible(!controlsOn)
         if (!controlsOn) startHideControlsTimer()
@@ -810,10 +977,11 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     /**
      * The view's ad details, as an app would pass them from its ad server or VAST. Sample values
-     * for "Video with Ads" only: HLS interstitials carry no VAST, so nothing else would fill them
+     * for "Video with Ads" only: HLS interstitials carry no VAST, so nothing else would fill them.
+     * Not for the broken-ads video, whose ads never load, nor with IMA, which reports the real VAST values
      */
     private fun sampleAdDetails(): AdDataDetails? {
-        if (videoModel?.hasAds != true) return null
+        if (AD_MODE == AdMode.IMA || videoModel?.id != "apple-interstitial-sample") return null
         return AdDataDetails(
             adId = "sample-ad-1001",
             creativeId = "sample-creative-2001",
@@ -944,14 +1112,17 @@ class VideoPlayerActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         controlsHandler.removeCallbacks(hideControlsRunnable)
+        controlsHandler.removeCallbacks(skipTicker)
         unregisterNetworkCallback()
-        adsLoader.setPlayer(null)
-        adsLoader.release()
-        hlsAdsLoader.setPlayer(null)
-        hlsAdsLoader.release()
-        exoPlayer.release()
+        // Before the player and the ad loaders: ending the view reads the ad schedule, to report a
+        // break content stopped at whose ads failed to load (QA's view 422337be)
         fastPixDataSDK?.release()
         muxDataSdk?.release()
+        adsLoader.setPlayer(null)
+        adsLoader.release()
+        playedBreaks.setPlayer(null)
+        hlsAdsLoader.release()
+        exoPlayer.release()
     }
 
     override fun onResume() {
@@ -1038,6 +1209,8 @@ class VideoPlayerActivity : AppCompatActivity() {
      * due to connectivity issues
      */
     private fun handleNetworkRestored() {
+        // Ads that failed to load while offline, for breaks still to come
+        playedBreaks.retryFailedBreaks()
         // If player had a network error or was playing before network loss, try to resume
         if (wasPlayingBeforeNetworkLoss || hadNetworkError) {
             try {
@@ -1096,10 +1269,11 @@ class VideoPlayerActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "VideoPlayerActivity"
         private const val SEEK_STEP_MS = 10_000L
+        private const val SKIP_CHECK_MS = 250L
 
         /**
-         * NONE: only "Video with Ads" plays ads (HLS interstitials). IMA: Google's sample IMA ads
-         * on every video instead
+         * NONE: the videos with ads play their own (HLS interstitials, or the skippable IMA ad).
+         * IMA: Google's sample IMA VMAP on every video instead
          */
         private enum class AdMode { NONE, IMA }
 

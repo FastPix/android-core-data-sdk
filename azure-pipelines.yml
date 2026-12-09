@@ -34,9 +34,31 @@ stages:
         projectName: 'android-data-core-sdk'
         scannerMode: 'CLI'
         configMode: 'manual'
+        # sources/tests: test code is analysed as tests, not counted as code to cover
+        # xmlReportPaths: JaCoCo XML from the SDK's unit tests (createDebugUnitTestCoverageReport below)
+        # coverage.exclusions: the sample app is not shipped and has no unit tests, so it is
+        # analysed but not held to coverage
         extraProperties: |
           sonar.qualitygate.wait=true
           sonar.qualitygate.timeout=300
+          sonar.sources=android-data-core-sdk/src/main,app/src/main
+          sonar.tests=android-data-core-sdk/src/test,android-data-core-sdk/src/androidTest,app/src/androidTest
+          sonar.coverage.jacoco.xmlReportPaths=android-data-core-sdk/build/reports/coverage/test/debug/report.xml
+          sonar.coverage.exclusions=app/**
+
+    # AGP 8.9 needs JDK 17
+    - task: JavaToolInstaller@0
+      displayName: 'Use JDK 17'
+      inputs:
+        versionSpec: '17'
+        jdkArchitectureOption: 'x64'
+        jdkSourceOption: 'PreInstalled'
+
+    # Unit tests with coverage, so SonarCloud has a coverage report to read
+    - script: |
+        chmod +x gradlew
+        ./gradlew --no-daemon :android-data-core-sdk:createDebugUnitTestCoverageReport
+      displayName: 'Run unit tests with coverage'
 
     # Run the SonarQube analysis after the build step
     - task: SonarCloudAnalyze@4

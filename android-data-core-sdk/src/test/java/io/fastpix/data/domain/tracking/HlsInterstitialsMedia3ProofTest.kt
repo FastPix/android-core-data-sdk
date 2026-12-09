@@ -5,15 +5,20 @@ import android.net.Uri
 import android.widget.FrameLayout
 import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.AdViewProvider
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader
 import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.test.utils.CapturingRenderersFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.source.ads.AdsMediaSource
+import androidx.media3.test.utils.robolectric.CapturingRenderersFactory
 import androidx.media3.test.utils.FakeClock
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper
@@ -47,7 +52,7 @@ import java.io.IOException
 class HlsInterstitialsMedia3ProofTest {
 
     @get:Rule
-    val mediaCodecConfig: ShadowMediaCodecConfig = ShadowMediaCodecConfig.forAllSupportedMimeTypes()
+    val mediaCodecConfig: ShadowMediaCodecConfig = ShadowMediaCodecConfig.withAllDefaultSupportedCodecs()
 
     private lateinit var context: Context
     private lateinit var server: MockWebServer
@@ -60,6 +65,8 @@ class HlsInterstitialsMedia3ProofTest {
         val groups: Map<Int, AdPlaybackState.AdGroup>,
         val loaderCalls: List<String>,
         val interstitialUris: Map<String, String?>,
+        /** Each time isPlaying went false while an ad was current, with the player state at that moment */
+        val stoppedDuringAd: List<String>,
     )
 
     @Before
@@ -86,7 +93,11 @@ class HlsInterstitialsMedia3ProofTest {
     @After
     fun tearDown() = server.shutdown()
 
-    private fun play(playlist: String): Run {
+    private fun play(
+        playlist: String,
+        analytics: AnalyticsListener? = null,
+        untilError: Boolean = false,
+    ): Run {
         val loader = HlsInterstitialsAdsLoader(context)
         val loaderCalls = mutableListOf<String>()
         val interstitialUris = mutableMapOf<String, String?>()
@@ -108,6 +119,7 @@ class HlsInterstitialsMedia3ProofTest {
                 adGroupIndex: Int,
                 adIndexInAdGroup: Int,
                 assetList: HlsInterstitialsAdsLoader.AssetList,
+                assetListJson: org.json.JSONObject,
             ) {
                 loaderCalls += "answered $adGroupIndex/$adIndexInAdGroup with ${assetList.assets.size}"
             }
@@ -123,8 +135,9 @@ class HlsInterstitialsMedia3ProofTest {
             }
         })
         val adViewProvider = AdViewProvider { FrameLayout(context) }
-        val player = ExoPlayer.Builder(context, CapturingRenderersFactory(context))
-            .setClock(FakeClock(/* isAutoAdvancing= */ true))
+        val clock = FakeClock(/* isAutoAdvancing= */ true)
+        val player = ExoPlayer.Builder(context, CapturingRenderersFactory(context, clock))
+            .setClock(clock)
             // Media3's own factory: it prepares the content up front, which the interstitials loader
             // needs. DefaultMediaSourceFactory's ads path prepares it lazily, and playback never starts
             .setMediaSourceFactory(
@@ -132,12 +145,22 @@ class HlsInterstitialsMedia3ProofTest {
             )
             .build()
         loader.setPlayer(player)
+        analytics?.let(player::addAnalyticsListener)
 
         val transitions = mutableListOf<Transition>()
         val groups = mutableMapOf<Int, AdPlaybackState.AdGroup>()
         var slot: Pair<Int, Int>? = null
         var reason: Int? = null
+        val stoppedDuringAd = mutableListOf<String>()
         player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // A stall inside an ad is reported as adBuffering, not adPause, so only stops that
+                // are not buffering count (Media3 1.11 buffers briefly inside ads in this harness)
+                if (!isPlaying && player.isPlayingAd && player.playbackState != Player.STATE_BUFFERING) {
+                    stoppedDuringAd += "state=${player.playbackState} playWhenReady=${player.playWhenReady}"
+                }
+            }
+
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
                 newPosition: Player.PositionInfo,
@@ -169,10 +192,14 @@ class HlsInterstitialsMedia3ProofTest {
         )
         player.prepare()
         player.play()
-        TestPlayerRunHelper.run(player).ignoringNonFatalErrors().untilState(Player.STATE_ENDED)
+        if (untilError) {
+            TestPlayerRunHelper.run(player).untilPlayerError()
+        } else {
+            TestPlayerRunHelper.run(player).ignoringNonFatalErrors().untilState(Player.STATE_ENDED)
+        }
         player.release()
         loader.release()
-        return Run(transitions, groups, loaderCalls, interstitialUris)
+        return Run(transitions, groups, loaderCalls, interstitialUris, stoppedDuringAd)
     }
 
     @Test
@@ -197,6 +224,10 @@ class HlsInterstitialsMedia3ProofTest {
         // Only the midroll has an asset list: requested, and answered with both ads
         assertEquals(listOf("requested 1/0", "answered 1/0 with 2"), run.loaderCalls)
         assertEquals(mapOf("pre" to "ad.m3u8", "mid" to "assets.json"), run.interstitialUris)
+
+        // The content pause inside a break becomes adPause, so an uninterrupted run must raise none,
+        // including where one ad hands over to the next and where the last one ends
+        assertEquals(emptyList<String>(), run.stoppedDuringAd)
     }
 
     @Test
@@ -207,5 +238,66 @@ class HlsInterstitialsMedia3ProofTest {
         // Left without an auto transition, so the bridge sends no adEnded for it
         run.transitions.filter { it.from == 0 to 0 }
             .forEach { assertTrue("$it", it.reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) }
+    }
+
+    @Test
+    fun `a failed ad is reported again as one load of its own, which the integration skips`() {
+        val errors = mutableListOf<Pair<Int, IOException>>()
+        play("broken-preroll.m3u8", object : AnalyticsListener {
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: IOException,
+                wasCanceled: Boolean,
+            ) {
+                errors += mediaLoadData.dataType to error
+            }
+        })
+
+        // The ad's playlist failed on its own requests first (these are what requestFailed reports) ...
+        assertTrue("$errors", errors.any { it.first == C.DATA_TYPE_MANIFEST })
+        // ... then Media3 repeats the failure as an ad load: a second report of the same failure,
+        // which is why FastPixBaseMedia3Player drops DATA_TYPE_AD load errors (the adError covers it)
+        val repeats = errors.filter { it.first == C.DATA_TYPE_AD }
+        assertEquals("$errors", 1, repeats.size)
+        assertTrue(repeats.single().second is AdsMediaSource.AdLoadException)
+    }
+
+    @Test
+    fun `a failed request and its retries name their URL in the data spec`() {
+        val segment = "http://127.0.0.1:1/unreachable/seg0.ts"
+        val starts = mutableListOf<Pair<String, String>>()
+        val errors = mutableListOf<Pair<String, String>>()
+        fun LoadEventInfo.urls() = uri.toString() to dataSpec.uri.toString()
+        play("unreachable-segment.m3u8", object : AnalyticsListener {
+            override fun onLoadStarted(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                retryCount: Int,
+            ) {
+                if (mediaLoadData.dataType == C.DATA_TYPE_MEDIA) starts += loadEventInfo.urls()
+            }
+
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: IOException,
+                wasCanceled: Boolean,
+            ) {
+                if (mediaLoadData.dataType == C.DATA_TYPE_MEDIA) errors += loadEventInfo.urls()
+            }
+        }, untilError = true)
+
+        // Tried and retried before playback fails
+        assertTrue("$errors", errors.size > 1)
+        // The data spec always names the segment, on the first try and every retry, so
+        // FastPixBaseMedia3Player reads URL and host from it. The load's own URI is the last URL the
+        // source opened: on Android after a DNS failure it came back empty on retries (QA's
+        // requestFailed events with no URL, reproduced on a device), which this harness's refused
+        // connection does not reproduce
+        (starts + errors).forEach { assertEquals(segment, it.second) }
     }
 }

@@ -25,7 +25,9 @@ object RenditionTracker {
 
     private val ADAPTIVE_PROTOCOLS = setOf("HLS", "DASH")
     private const val PLAYING_EVENT = "playing"
-    private val STOPPED_EVENTS = setOf("pause", "buffering", "seeking", "ended", "error", "viewCompleted")
+    private val STOPPED_EVENTS = setOf("pause", "seeking", "ended", "error", "viewCompleted")
+    private const val STALL_START_EVENT = "buffering_start"
+    private const val STALL_END_EVENT = "buffering_end"
 
     data class InitialRendition(
         /** Null when the format declares no bitrate, e.g. some progressive files */
@@ -60,9 +62,12 @@ object RenditionTracker {
     /** Content playing time at the current rendition since it was last reported */
     private var stretchMs = 0L
     private var playing = false
+    /** A stall: playing time stops, and resumes on its own when the stall ends */
+    private var stalled = false
     private var sliceStartedAt: Long? = null
 
     fun reset() = synchronized(lock) {
+        stalled = false
         initial = null
         lastBitrate = null
         upshiftCount = 0
@@ -77,8 +82,16 @@ object RenditionTracker {
     fun onContentEvent(eventName: String) = synchronized(lock) {
         accrue(Utils.currentTimeStamp())
         when {
-            eventName == PLAYING_EVENT -> playing = true
-            eventName in STOPPED_EVENTS -> playing = false
+            eventName == PLAYING_EVENT -> {
+                playing = true
+                stalled = false
+            }
+            eventName == STALL_START_EVENT -> stalled = true
+            eventName == STALL_END_EVENT -> stalled = false
+            eventName in STOPPED_EVENTS -> {
+                playing = false
+                stalled = false
+            }
         }
     }
 
@@ -104,7 +117,7 @@ object RenditionTracker {
     private fun accrue(now: Long) {
         val startedAt = sliceStartedAt
         // Ad time is excluded; it is reported as ad playing time instead
-        if (playing && startedAt != null && !AdTracker.isInsideBreak()) {
+        if (playing && !stalled && startedAt != null && !AdTracker.isInsideBreak()) {
             stretchMs += (now - startedAt).coerceAtLeast(0L)
         }
         sliceStartedAt = now
@@ -114,16 +127,24 @@ object RenditionTracker {
      * Called on every event; captures the initial rendition once. Adaptive sources capture at the
      * first rendition with a known bitrate; progressive sources at the first known video format
      */
-    fun observe(config: SDKConfiguration) = synchronized(lock) {
-        if (initial != null) return@synchronized
+    fun observe(config: SDKConfiguration) = synchronized(lock) { capture(config, contentFormat = false) }
+
+    /**
+     * [contentFormat]: the player reported content's own format (variantChanged), so its size and
+     * codec are the content's even without a bitrate, as for a single-rendition media playlist.
+     * Elsewhere an adaptive source waits for a bitrate: before content starts, the size may be a preroll's
+     */
+    private fun capture(config: SDKConfiguration, contentFormat: Boolean) {
+        if (initial != null) return
         val listener = config.playerListener
         val adaptive = isAdaptive(config)
         val bitrate = currentBitrate(config)
         val height = listener.videoSourceHeight()?.takeIf { it > 0 }
         val width = listener.videoSourceWidth()?.takeIf { it > 0 }
         val videoCodec = Utils.videoCodecName(listener.getVideoCodec())
-        val formatKnown = if (adaptive) bitrate != null else height != null || width != null || videoCodec != null
-        if (!formatKnown) return@synchronized
+        val sized = height != null || width != null || videoCodec != null
+        val formatKnown = if (adaptive) bitrate != null || (contentFormat && sized) else sized
+        if (!formatKnown) return
 
         initial = InitialRendition(
             bitrate = bitrate,
@@ -165,6 +186,7 @@ object RenditionTracker {
      * otherwise the shift is null and the counters and switch time are left as they were.
      */
     fun onVariantChanged(config: SDKConfiguration): Switch? = synchronized(lock) {
+        capture(config, contentFormat = true)
         if (!isAdaptive(config)) return@synchronized null
         val bitrate = currentBitrate(config)
         val previous = lastBitrate

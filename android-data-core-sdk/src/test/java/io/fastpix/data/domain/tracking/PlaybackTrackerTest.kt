@@ -25,6 +25,21 @@ class PlaybackTrackerTest {
     }
 
     @Test
+    fun `only a seek started while paused counts as a seek from pause`() {
+        // Playing: the player is loading the new position at seeked, which is still watch time
+        PlaybackTracker.onPlaying()
+        PlaybackTracker.onSeeking()
+        assertFalse(PlaybackTracker.isSeekFromPause())
+        PlaybackTracker.onSeeked()
+
+        PlaybackTracker.onPause()
+        PlaybackTracker.onSeeking()
+        assertTrue(PlaybackTracker.isSeekFromPause())
+        PlaybackTracker.onSeeked()
+        assertFalse("no seek open", PlaybackTracker.isSeekFromPause())
+    }
+
+    @Test
     fun `a pause still open at view end is counted`() {
         PlaybackTracker.onPause()
         Thread.sleep(30)
@@ -41,6 +56,20 @@ class PlaybackTrackerTest {
         PlaybackTracker.onPause()
         PlaybackTracker.onPlaying()
         assertTrue(PlaybackTracker.summary().pausedDuration >= 30)
+    }
+
+    @Test
+    fun `a seek ended by a fatal error does not hide the pause after the error`() {
+        PlaybackTracker.onPlaying()
+        PlaybackTracker.onSeeking() // seeking offline: the player errors before seeked
+        PlaybackTracker.onSeekEndedByError()
+        PlaybackTracker.onPause() // the pause right after the error
+        Thread.sleep(40)
+        PlaybackTracker.onPlay() // the retry
+        val summary = PlaybackTracker.summary()
+        assertTrue(summary.pausedDuration >= 40)
+        assertTrue(summary.contentPausedDuration >= 40)
+        assertFalse(PlaybackTracker.isSeekFromPause())
     }
 
     @Test

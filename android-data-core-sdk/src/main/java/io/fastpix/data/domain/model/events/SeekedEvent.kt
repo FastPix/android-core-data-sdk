@@ -35,10 +35,10 @@ object SeekedEventBuilder {
         configService: SDKConfiguration,
         playheadTimeOverride: Int? = null
     ): SeekedEvent {
-        val sdkStateService = DependencyContainer.getSDKStateService()
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()
-        val playerListener = sdkStateService.sdkState.value.playerListener
-        if (playerListener?.isPause() == true) {
+        // Paused only when the viewer seeked while paused. The player is never playing at the seeked
+        // moment (it is loading the new position, or an ad the seek landed in), which is still watch time
+        if (PlaybackTracker.isSeekFromPause()) {
             ViewWatchCounter.pause()
         } else {
             ViewWatchCounter.start()

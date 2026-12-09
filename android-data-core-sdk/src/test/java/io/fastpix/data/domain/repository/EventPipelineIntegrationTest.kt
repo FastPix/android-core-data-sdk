@@ -12,7 +12,11 @@ import io.fastpix.data.domain.tracking.PlayerStateTracker
 import io.fastpix.data.domain.tracking.TrackedFields
 import io.fastpix.data.pref.EventPersistenceManager
 import io.fastpix.data.storage.AnalyticsDatabase
+import io.fastpix.data.storage.EventEntity
+import io.fastpix.data.storage.EventJsonCodec
 import io.fastpix.data.storage.EventStore
+import io.fastpix.data.storage.SessionEntity
+import io.fastpix.data.storage.SessionStatus
 import io.fastpix.data.utils.JsonSerializer
 import io.fastpix.data.utils.NetworkTracker
 import io.fastpix.data.work.EventUploadScheduler
@@ -27,6 +31,7 @@ import io.mockk.runs
 import io.mockk.unmockkAll
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -105,6 +110,48 @@ class EventPipelineIntegrationTest {
     private fun storedCount(viewId: String): Int = runBlocking {
         eventStore.getAllSessions().filter { it.viewId == viewId }
             .sumOf { eventStore.loadSessionEvents(it.sessionId, 100).size }
+    }
+
+    @Test
+    fun `an event type from a newer SDK survives a downgrade and is uploaded exactly as stored`() {
+        database.sessionDao().let { runBlocking { it.upsert(SessionEntity("session-1", "view-1", SessionStatus.COMPLETED, 0L)) } }
+        // An ad event type from a newer SDK, as a downgrade would leave it in Room
+        val future = """{"evna":"adfuture","veid":"view-1","vesqnu":"4","zzfuturekey":{"a":[1,2]},"_sv":2}"""
+        runBlocking {
+            database.eventDao().insert(EventEntity(sessionId = "session-1", eventData = future, createdAt = 0L))
+            database.eventDao().insert(
+                EventEntity(sessionId = "session-1", eventData = EventJsonCodec.serialize(playEvent("view-1"))!!, createdAt = 1L)
+            )
+        }
+
+        val api = FakeApi(failures = 0)
+        every { DependencyContainer.getEventApiService() } returns api
+        val worker = TestListenableWorkerBuilder<EventUploadWorker>(context).build()
+        assertEquals(ListenableWorker.Result.success(), runBlocking { worker.doWork() })
+
+        val sent = JsonSerializer.json.encodeToJsonElement(EventRequest.serializer(), api.requests.single())
+            .jsonObject["events"]!!.jsonArray
+        val expected = JsonSerializer.json.parseToJsonElement(future).jsonObject - EventJsonCodec.FORMAT_VERSION_KEY
+        // Every uploaded event carries its class name in "type"; the rest is the stored JSON, unchanged
+        assertEquals(JsonObject(expected), JsonObject(sent[0].jsonObject - "type"))
+        assertEquals(JsonPrimitive("io.fastpix.data.storage.StoredRawEvent"), sent[0].jsonObject["type"])
+        assertEquals("play", sent[1].jsonObject["evna"]!!.let { (it as JsonPrimitive).content })
+        assertEquals(0, runBlocking { database.eventDao().countBySessionId("session-1") })
+    }
+
+    @Test
+    fun `a corrupt stored row is dropped and the rows after it still upload`() = runBlocking {
+        database.sessionDao().upsert(SessionEntity("session-1", "view-1", SessionStatus.ACTIVE, 0L))
+        database.eventDao().insert(EventEntity(sessionId = "session-1", eventData = "{\"evna\":\"pl", createdAt = 0L))
+        database.eventDao().insert(EventEntity(sessionId = "session-1", eventData = "[1,2]", createdAt = 1L))
+        database.eventDao().insert(
+            EventEntity(sessionId = "session-1", eventData = EventJsonCodec.serialize(playEvent("view-1"))!!, createdAt = 2L)
+        )
+
+        val loaded = eventStore.loadSessionEvents("session-1", 100)
+
+        assertEquals(listOf("play"), loaded.map { it.second.eventName })
+        assertEquals(1, database.eventDao().countBySessionId("session-1"))
     }
 
     @Test

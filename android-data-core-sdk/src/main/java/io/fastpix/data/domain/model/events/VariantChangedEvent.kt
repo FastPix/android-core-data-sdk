@@ -66,7 +66,7 @@ object VariantChangedEventBuilder {
             videoSourceHeight = playerListener.videoSourceHeight().toString(),
             videoId = sdkState.videoDataDetails?.videoId,
             frameRate = playerListener.sourceAdvertiseFrameRate(),
-            mimeType = playerListener.mimeType(),
+            mimeType = playerListener.mimeType()?.lowercase(),
             bitrate = playerListener.sourceAdvertisedBitrate(),
             renditionName = playerListener.renditionName(),
             audioCodec = Utils.audioCodecName(playerListener.audioCodec()),

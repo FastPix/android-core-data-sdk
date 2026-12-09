@@ -2,6 +2,7 @@ package io.fastpix.data.domain.registry
 
 import io.fastpix.data.domain.registry.Availability.EXCLUDED
 import io.fastpix.data.domain.registry.Availability.SUPPORTED
+import io.fastpix.data.domain.registry.EventPolicy.AD_ROW
 import io.fastpix.data.domain.registry.EventPolicy.AD_STATE
 import io.fastpix.data.domain.registry.EventPolicy.CHANGE_TRACKED
 import io.fastpix.data.domain.registry.EventPolicy.FIXED_EVENTS
@@ -48,6 +49,9 @@ enum class EventPolicy {
      * field rides the next event after it changes. Absent until the view has ad activity
      */
     AD_STATE,
+
+    /** Attempt detail: on ad event beacons and, once those are enabled, viewCompleted */
+    AD_ROW,
 }
 
 /** Which empty values are dropped. SEEDED_ZERO: 0 is meaningful and sent */
@@ -244,7 +248,19 @@ enum class FastPixParameterKey(
     VIEW_AD_RESPONSE_COUNT("view_ad_response_count", "veadrpco", INTEGER, MEASURED, AD_STATE, TRACKED_FIELDS),
     VIEW_AD_COMPLETE_COUNT("view_ad_complete_count", "veadcpco", INTEGER, MEASURED, AD_STATE, TRACKED_FIELDS),
     VIEW_AD_ERROR_FATAL("view_ad_error_fatal", "veaderft", BOOLEAN, MEASURED, AD_STATE, TRACKED_FIELDS),
-    VIEW_PREROLL_REQUEST_COUNT("view_preroll_request_count", "veperqco", INTEGER, MEASURED, AD_STATE, TRACKED_FIELDS);
+    VIEW_PREROLL_REQUEST_COUNT("view_preroll_request_count", "veperqco", INTEGER, MEASURED, AD_STATE, TRACKED_FIELDS),
+
+    // Attempt detail from the shared ad events specification
+    VIEW_AD_ATTEMPT_ID("view_ad_attempt_id", "veadatid", STRING, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_RESUMED("view_ad_resumed", "veadrz", BOOLEAN, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_OUTCOME("view_ad_outcome", "veadoc", STRING, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_BREAK_END_REASON("view_ad_break_end_reason", "veadbkedrr", STRING, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_SKIP_COUNT("view_ad_skip_count", "veadkpco", INTEGER, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_PAUSE_COUNT("view_ad_pause_count", "veadpzco", INTEGER, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_CANCELED_COUNT("view_ad_canceled_count", "veadclco", INTEGER, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_ABANDONED_COUNT("view_ad_abandoned_count", "veadabco", INTEGER, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_TIMED_OUT_COUNT("view_ad_timed_out_count", "veadtmouco", INTEGER, MEASURED, AD_ROW, TRACKED_FIELDS),
+    VIEW_AD_UNKNOWN_COUNT("view_ad_unknown_count", "veadukco", INTEGER, MEASURED, AD_ROW, TRACKED_FIELDS);
 
     companion object {
         private val byWireKey: Map<String, FastPixParameterKey> = entries.associateBy { it.wireKey }
@@ -293,12 +309,14 @@ object EventNames {
     ) + REQUESTS
 
     /**
-     * Ad events, as Web names them. Processed by the SDK but not yet sent as beacons, until the
-     * collector accepts them; their fields ride the content events meanwhile
+     * Ad events, named in camelCase like the content events (viewBegin, variantChanged). Each is
+     * sent as its own event, and its fields also ride the content events
      */
     val ADS: Set<String> = setOf(
-        "adrequest", "adresponse", "adbreakstart", "adplay", "adplaying", "adimpression", "adpause",
-        "adended", "aderror", "adbreakend", "prerollScheduled", "prerollRequested",
+        "adRequest", "adResponse", "adBreakStart", "adPlay", "adPlaying", "adImpression", "adPause",
+        "adEnded", "adError", "adBreakEnd", "prerollScheduled", "prerollRequested",
+        "adFirstQuartile", "adMidpoint", "adThirdQuartile", "adSkipped", "adClick", "adBuffering",
+        "adBuffered",
     )
 
     fun defaultFor(policy: EventPolicy): Set<String> = when (policy) {
@@ -307,18 +325,23 @@ object EventNames {
         EventPolicy.VIEW_BEGIN_ONLY -> setOf(VIEW_BEGIN)
         EventPolicy.REQUEST_EVENTS -> REQUESTS
         EventPolicy.AD_STATE -> CONTENT + ADS
+        EventPolicy.AD_ROW -> ADS + VIEW_COMPLETED
         EventPolicy.FIXED_EVENTS -> emptySet()
     }
 }
 
-/** Wire keys the SDK sent before the new parameters; no registry key may collide with these */
+/**
+ * Wire keys the SDK sent before the new parameters, or sent again since (the request timing keys,
+ * which the first SDK sent); no registry key may collide with these
+ */
 object CoreWireKeys {
     val ALL: Set<String> = setOf(
         "bedn", "br", "brvn", "cm1", "cm10", "cm2", "cm3", "cm4", "cm5", "cm6", "cm7", "cm8",
         "cm9", "decg", "demo", "demr", "dena", "evna", "fpaivn", "fpviid", "osna", "osvn",
-        "plauon", "plercd", "plerms", "plfpsdna", "plfpsdvn", "plht", "plinid", "plisfl", "plispu",
+        "plauon", "plercd", "plveco", "plerms", "plfpsdna", "plfpsdvn", "plht", "plinid", "plisfl", "plispu",
         "plitti", "plna", "plphti", "plpron", "plsqnu", "plswna", "plswvn", "plvn", "plwt", "rqca",
-        "rqercd", "rqerte", "rqhn", "rqid", "rqrphs", "rqty", "rqur", "rqvdht", "rqvdwt", "snepti",
+        "rqbyld", "rqercd", "rqerte", "rqhn", "rqid", "rqlbbi", "rqrped", "rqrphs", "rqrpst", "rqst",
+        "rqty", "rqur", "rqvdht", "rqvdwt", "snepti",
         "snid", "snst", "vdcn", "vdctty", "vddmty", "vdid", "vdlncd", "vdpd", "vdpour", "vdsmty",
         "vdsobi", "vdsocc", "vdsodu", "vdsofs", "vdsohn", "vdsoht", "vdsomity", "vdsour", "vdsowt",
         "vdsr", "vdtt", "vdvana", "vectpbti", "veid", "vemadopg", "vemaseti", "vemauppg", "verbco",

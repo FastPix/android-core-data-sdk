@@ -6,80 +6,62 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import io.fastpix.data.utils.Logger
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Keeps one upload waiting whenever there are stored events. A worker uploads everything stored when
+ * it starts, so one that has not started yet covers every event stored before it: a second one is
+ * needed only behind a worker already running, which may have read past the newest events.
+ */
 object EventUploadScheduler {
     private const val TAG = "EventUploadScheduler"
     private const val UNIQUE_UPLOAD_WORK_NAME = "fastpix_event_upload"
-    private const val SCHEDULER_PREFS = "fastpix_event_upload_scheduler"
-    private const val KEY_ENQUEUED_ONLY_FIRST_SEEN_MS = "enqueued_only_first_seen_ms"
-    private const val STALE_ENQUEUED_TIMEOUT_MS = 2 * 60 * 1000L
 
+    /** One thread, so each check sees the work the one before it added */
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "fastpix-upload-scheduler").apply { isDaemon = true }
+    }
+
+    /** A check is queued and has not started; it will cover this call too */
+    private val checkQueued = AtomicBoolean(false)
+
+    /** Call after the events are stored. Returns at once: WorkManager's database is never read on the caller's thread */
     fun schedule(context: Context) {
-        val defaultPolicy = ExistingWorkPolicy.APPEND
-        var effectivePolicy = defaultPolicy
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
+        val appContext = context.applicationContext
+        if (!checkQueued.compareAndSet(false, true)) return
+        executor.execute {
+            checkQueued.set(false)
+            try {
+                enqueueIfNeeded(WorkManager.getInstance(appContext))
+            } catch (e: Exception) {
+                // The events stay stored; the next event, or the next SDK start, schedules again
+                Logger.logError(TAG, "WORK_SCHEDULE_FAILED: ${e.message}", e)
+            }
+        }
+    }
 
+    private fun enqueueIfNeeded(workManager: WorkManager) {
+        val unfinished = workManager.getWorkInfos(
+            WorkQuery.Builder.fromUniqueWorkNames(listOf(UNIQUE_UPLOAD_WORK_NAME))
+                .addStates(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED, WorkInfo.State.RUNNING))
+                .build()
+        ).get()
+        if (unfinished.any { it.state != WorkInfo.State.RUNNING }) return
+
+        // KEEP with nothing unfinished starts over and deletes the finished uploads. Appending to them
+        // kept every one, and thousands after a day of viewing made each new one take seconds to add
+        val policy = if (unfinished.isEmpty()) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE
         val request = OneTimeWorkRequestBuilder<EventUploadWorker>()
-            .setConstraints(constraints)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
             .build()
-
-        val workManager = WorkManager.getInstance(context.applicationContext)
-        val prefs = context.applicationContext.getSharedPreferences(SCHEDULER_PREFS, Context.MODE_PRIVATE)
-        try {
-            val existing = workManager.getWorkInfosForUniqueWork(UNIQUE_UPLOAD_WORK_NAME).get()
-            val running = existing.count { it.state == androidx.work.WorkInfo.State.RUNNING }
-            val enqueued = existing.count { it.state == androidx.work.WorkInfo.State.ENQUEUED }
-            val stateSummary = existing.joinToString(separator = " | ") {
-                "id=${it.id},state=${it.state},attempt=${it.runAttemptCount}"
-            }
-            Logger.log(
-                TAG,
-                "WORK_ENQUEUE_REQUEST: newWorkId=${request.id} policy=$defaultPolicy existingRunning=$running existingEnqueued=$enqueued states=[$stateSummary]"
-            )
-            if (running + enqueued > 1) {
-                Logger.logWarning(
-                    TAG,
-                    "WORK_OVERLAP_DETECTED: existingRunning=$running existingEnqueued=$enqueued"
-                )
-            }
-
-            if (running == 0 && enqueued > 0) {
-                val now = System.currentTimeMillis()
-                val firstSeen = prefs.getLong(KEY_ENQUEUED_ONLY_FIRST_SEEN_MS, 0L)
-                if (firstSeen == 0L) {
-                    prefs.edit().putLong(KEY_ENQUEUED_ONLY_FIRST_SEEN_MS, now).apply()
-                    Logger.log(
-                        TAG,
-                        "WORK_PENDING_TRACKING_STARTED: enqueuedOnly=true firstSeenMs=$now timeoutMs=$STALE_ENQUEUED_TIMEOUT_MS"
-                    )
-                } else {
-                    val ageMs = now - firstSeen
-                    if (ageMs >= STALE_ENQUEUED_TIMEOUT_MS) {
-                        effectivePolicy = ExistingWorkPolicy.APPEND
-                        prefs.edit().remove(KEY_ENQUEUED_ONLY_FIRST_SEEN_MS).apply()
-                        Logger.logWarning(
-                            TAG,
-                            "WORK_STALE_ENQUEUED_DETECTED: ageMs=$ageMs timeoutMs=$STALE_ENQUEUED_TIMEOUT_MS action=REPLACE"
-                        )
-                    }
-                }
-            } else {
-                prefs.edit().remove(KEY_ENQUEUED_ONLY_FIRST_SEEN_MS).apply()
-            }
-        } catch (e: Exception) {
-            Logger.logWarning(TAG, "WORK_INSPECTION_FAILED: ${e.message}")
-        }
-
-        workManager.enqueueUniqueWork(
-            UNIQUE_UPLOAD_WORK_NAME,
-            effectivePolicy,
-            request
-        )
+        Logger.log(TAG, "WORK_ENQUEUE_REQUEST: newWorkId=${request.id} policy=$policy running=${unfinished.size}")
+        workManager.enqueueUniqueWork(UNIQUE_UPLOAD_WORK_NAME, policy, request).result.get()
     }
 }

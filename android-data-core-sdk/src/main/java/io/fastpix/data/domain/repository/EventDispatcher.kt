@@ -1,16 +1,13 @@
 package io.fastpix.data.domain.repository
 
 import io.fastpix.data.di.DependencyContainer
-import io.fastpix.data.domain.model.EventRequest
-import io.fastpix.data.domain.model.Metadata
 import io.fastpix.data.domain.model.events.BaseEvent
 import io.fastpix.data.storage.EventStore
 import io.fastpix.data.pipeline.EventQueue
-import io.fastpix.data.storage.SessionEntity
-import io.fastpix.data.storage.SessionStatus
 import io.fastpix.data.utils.Logger
 import io.fastpix.data.utils.NetworkTracker
 import io.fastpix.data.work.EventUploadScheduler
+import io.fastpix.data.work.StoredEventUploader
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
@@ -44,7 +41,6 @@ class EventDispatcher(
         private const val TAG = "EventDispatcher"
         private const val DRAIN_CHUNK_SIZE = 100
         private const val UPLOAD_INTERVAL_MS = 10_000L
-        private const val UPLOAD_BATCH_SIZE = 50
     }
 
     private val analyticsJob = SupervisorJob()
@@ -169,47 +165,7 @@ class EventDispatcher(
         for (session in eventStore.getAllSessions()) {
             if (isShuttingDown.get()) return
             // A failed batch stops this round; its events stay stored for the next one
-            if (!uploadSession(eventStore, session)) return
-        }
-    }
-
-    /**
-     * Uploads every stored event of one view, in batches that each hold that view only, and
-     * deletes each batch once accepted. Returns false at the first batch the backend rejects
-     */
-    private suspend fun uploadSession(eventStore: EventStore, session: SessionEntity): Boolean {
-        while (true) {
-            val events = eventStore.loadSessionEvents(session.sessionId, UPLOAD_BATCH_SIZE)
-            if (events.isEmpty()) {
-                if (session.status == SessionStatus.COMPLETED) {
-                    eventStore.deleteSessionIfEmpty(session.sessionId)
-                }
-                return true
-            }
-
-            val request = EventRequest(
-                metadata = Metadata(transmissionTimestamp = System.currentTimeMillis()),
-                events = events.map { it.second }
-            )
-            Logger.log(
-                TAG,
-                "PERIODIC_UPLOAD: sessionId=${session.sessionId} batchSize=${events.size}"
-            )
-
-            val response = eventApiService.sendEvents(request)
-            if (!response.isSuccessful) {
-                Logger.logWarning(
-                    TAG,
-                    "PERIODIC_UPLOAD_FAILED: sessionId=${session.sessionId} code=${response.code()}"
-                )
-                return false
-            }
-
-            eventStore.deleteUploadedEvents(events.map { it.first })
-            Logger.log(
-                TAG,
-                "PERIODIC_UPLOAD_SUCCESS: sessionId=${session.sessionId} uploaded=${events.size}"
-            )
+            if (!StoredEventUploader.uploadSession(TAG, session, eventStore, eventApiService)) return
         }
     }
 
@@ -221,6 +177,7 @@ class EventDispatcher(
         if (isShuttingDown.getAndSet(true)) return
         Logger.log(TAG, "${Logger.SDK_RELEASE_STARTED}: flushing and shutting down")
         runBlocking(Dispatchers.IO) {
+            // Not waited for: a batch on its way finishes on its own, and the worker waits for it
             uploadJob?.cancel()
             // Waits for a write in progress, so nothing the pipeline already took is lost
             pipelineJob?.cancelAndJoin()

@@ -2,7 +2,7 @@
 
 Generated from `FastPixParameterKey` by `ParameterTablesTest`. Do not edit by hand.
 
-141 parameters: 131 supported, 10 excluded, 0 deferred.
+151 parameters: 141 supported, 10 excluded, 0 deferred.
 
 | Parameter | Wire key | Type | Source | Events | Stripped on viewCompleted | Omission | Android | Minimum platform |
 |---|---|---|---|---|---|---|---|---|
@@ -147,3 +147,13 @@ Generated from `FastPixParameterKey` by `ParameterTablesTest`. Do not edit by ha
 | `view_ad_complete_count` | `veadcpco` | integer | measured | viewBegin, then on change; viewCompleted | no | omit_if_null | supported | — |
 | `view_ad_error_fatal` | `veaderft` | boolean | measured | viewBegin, then on change; viewCompleted | no | omit_if_null | supported | — |
 | `view_preroll_request_count` | `veperqco` | integer | measured | viewBegin, then on change; viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_attempt_id` | `veadatid` | string | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_resumed` | `veadrz` | boolean | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_outcome` | `veadoc` | string | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_break_end_reason` | `veadbkedrr` | string | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_skip_count` | `veadkpco` | integer | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_pause_count` | `veadpzco` | integer | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_canceled_count` | `veadclco` | integer | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_abandoned_count` | `veadabco` | integer | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_timed_out_count` | `veadtmouco` | integer | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |
+| `view_ad_unknown_count` | `veadukco` | integer | measured | adBreakEnd, adBreakStart, adBuffered, adBuffering, adClick, adEnded, adError, adFirstQuartile, adImpression, adMidpoint, adPause, adPlay, adPlaying, adRequest, adResponse, adSkipped, adThirdQuartile, prerollRequested, prerollScheduled, viewCompleted | no | omit_if_null | supported | — |

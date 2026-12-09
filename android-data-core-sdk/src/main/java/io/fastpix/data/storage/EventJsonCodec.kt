@@ -78,7 +78,24 @@ object EventJsonCodec {
     const val FORMAT_VERSION = 1
     const val FORMAT_VERSION_KEY = "_sv"
 
+    /**
+     * A stored row as it is uploaded: its event class when this version knows the type, otherwise
+     * the stored wire JSON unchanged ([StoredRawEvent]). Null only for a row that is not an event
+     * at all (corrupt), which can never be sent.
+     */
+    fun deserializeForUpload(jsonString: String): BaseEvent? {
+        deserialize(jsonString)?.let { return it }
+        return try {
+            StoredRawEvent.from(JsonSerializer.json.parseToJsonElement(jsonString).jsonObject)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun serialize(event: BaseEvent): String? {
+        if (event is StoredRawEvent) {
+            return JsonObject(event.payload + (FORMAT_VERSION_KEY to JsonPrimitive(FORMAT_VERSION))).toString()
+        }
         return try {
             @Suppress("UNCHECKED_CAST")
             val serializer = byClass[event::class] as? KSerializer<BaseEvent> ?: return null

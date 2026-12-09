@@ -2,7 +2,9 @@ package io.fastpix.data.domain.model.events
 
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
+import io.fastpix.data.domain.tracking.AdTracker
 import io.fastpix.data.scalingTracker
+import io.fastpix.data.utils.playerPixelSize
 import io.fastpix.data.utils.Utils
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -55,13 +57,17 @@ object PulseEventBuilder {
         // Close the stretch played since the last playing or pulse before starting the next one;
         // starting it alone dropped every stretch but the last from playback time and scaling
         scalingTracker.calculateScalingForCurrentInterval(currentPlayheadTime.toLong())
-        scalingTracker.collectDataForScaling(
-            currentPlayheadTime = currentPlayheadTime.toLong(),
-            playerWidth = playerWidth,
-            playerHeight = playerHeight,
-            videoSourceWidth = videoWidth,
-            videoSourceHeight = videoHeight
-        )
+        // During an ad break the content isn't playing: the next stretch starts when it resumes
+        if (!AdTracker.isInsideBreak()) {
+            val (pixelWidth, pixelHeight) = playerListener.playerPixelSize()
+            scalingTracker.collectDataForScaling(
+                currentPlayheadTime = currentPlayheadTime.toLong(),
+                playerWidth = pixelWidth,
+                playerHeight = pixelHeight,
+                videoSourceWidth = videoWidth,
+                videoSourceHeight = videoHeight
+            )
+        }
         val base = BaseEventFactory.create(configService)
         return PulseEvent(
             workSpaceId = base.workSpaceId,

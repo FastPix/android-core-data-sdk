@@ -3,6 +3,7 @@ package io.fastpix.data.domain.model.events
 import io.fastpix.data.domain.SDKConfiguration
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.domain.tracking.PlaybackTracker
+import io.fastpix.data.scalingTracker
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -35,9 +36,7 @@ object EndedEventBuilder {
         configService: SDKConfiguration,
         playheadTimeOverride: Int? = null
     ): EndedEvent {
-        val sdkStateService = DependencyContainer.getSDKStateService()
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()
-        val sdkState = sdkStateService.sdkState.value
         val base = BaseEventFactory.create(configService)
         PlaybackTracker.onEnded()
         val playheadTime = playheadTimeOverride ?: base.playheadTime
@@ -53,8 +52,9 @@ object EndedEventBuilder {
             viewWatchTime = base.viewWatchTime,
             connectionType = base.connectionType,
             isPlayerFullScreen = base.isPlayerFullScreen,
-            videoContentPlaybackTime = sdkState.viewTotalContentPlaybackTime.toString(),
-            viewTotalContentPlayBackTime = sdkState.viewTotalContentPlaybackTime.toString(),
+            // The same total viewCompleted sends; the old per-state value was never updated ("null")
+            videoContentPlaybackTime = scalingTracker.totalPlaybackTime.toString(),
+            viewTotalContentPlayBackTime = scalingTracker.totalPlaybackTime.toString(),
             viewRebufferDuration = eventDataCalculator.calculateRebufferDuration(),
             viewBufferFrequency = eventDataCalculator.calculateBufferFrequency(),
             viewBufferPercentage = eventDataCalculator.calculateBufferPercentage(),

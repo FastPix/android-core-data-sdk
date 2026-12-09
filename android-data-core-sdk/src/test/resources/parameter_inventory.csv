@@ -1,4 +1,4 @@
-# Shared FastPix parameter inventory (141 parameters): the Core SDK Implementation Guide, plus view_event_count, video_source_playing_time, video_source_domain, player_poster, player_error_context, view_max_playhead_position and the 6 ad parameters the Web SDK sends beyond the guide.
+# Shared FastPix parameter inventory (151 parameters): the Core SDK Implementation Guide, plus view_event_count, video_source_playing_time, video_source_domain, player_poster, player_error_context, view_max_playhead_position and the 6 ad parameters the Web SDK sends beyond the guide, and the 10 attempt parameters from the shared ad events specification.
 # Golden copy: FastPixParameterKey must match it exactly. Replace with the Data team's shared inventory export when available.
 canonical_name,wire_key,value_type,section,android
 application_name,apna,string,1,supported
@@ -142,3 +142,13 @@ view_ad_response_count,veadrpco,integer,8,supported
 view_ad_complete_count,veadcpco,integer,8,supported
 view_ad_error_fatal,veaderft,boolean,8,supported
 view_preroll_request_count,veperqco,integer,8,supported
+view_ad_attempt_id,veadatid,string,8,supported
+view_ad_resumed,veadrz,boolean,8,supported
+view_ad_outcome,veadoc,string,8,supported
+view_ad_break_end_reason,veadbkedrr,string,8,supported
+view_ad_skip_count,veadkpco,integer,8,supported
+view_ad_pause_count,veadpzco,integer,8,supported
+view_ad_canceled_count,veadclco,integer,8,supported
+view_ad_abandoned_count,veadabco,integer,8,supported
+view_ad_timed_out_count,veadtmouco,integer,8,supported
+view_ad_unknown_count,veadukco,integer,8,supported

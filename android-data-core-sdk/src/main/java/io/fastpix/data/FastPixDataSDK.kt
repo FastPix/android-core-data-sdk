@@ -1,6 +1,9 @@
 package io.fastpix.data
 
+import kotlinx.serialization.json.booleanOrNull
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import io.fastpix.data.di.DependencyContainer
 import io.fastpix.data.domain.SDKConfiguration
@@ -11,7 +14,6 @@ import io.fastpix.data.domain.tracking.PlaybackTracker
 import io.fastpix.data.domain.tracking.PlayheadTracker
 import io.fastpix.data.domain.tracking.PlayerStateTracker
 import io.fastpix.data.domain.tracking.RenditionTracker
-import io.fastpix.data.domain.tracking.SdkFeatures
 import io.fastpix.data.domain.tracking.TrackedFields
 import io.fastpix.data.domain.enums.PlayerEventType
 import io.fastpix.data.domain.lifecycle.SdkLifecycleState
@@ -28,6 +30,7 @@ import io.fastpix.data.domain.model.events.RequestCancelledEventBuilder
 import io.fastpix.data.domain.model.events.RequestCompletedEventBuilder
 import io.fastpix.data.domain.model.events.RequestFailedEventBuilder
 import io.fastpix.data.domain.model.events.SeekedEventBuilder
+import io.fastpix.data.domain.model.events.stopsPlayback
 import io.fastpix.data.domain.model.events.SeekingEventBuilder
 import io.fastpix.data.domain.model.events.VariantChangedEventBuilder
 import io.fastpix.data.domain.model.events.ViewBeginEventBuilder
@@ -35,10 +38,12 @@ import io.fastpix.data.domain.model.events.ViewCompletedEventBuilder
 import io.fastpix.data.domain.repository.EventDispatcher
 import io.fastpix.data.domain.state.SDKStateService
 import io.fastpix.data.domain.state.SessionService
+import io.fastpix.data.domain.tracking.PlayerViewCounter
 import io.fastpix.data.domain.wallclock.ViewWatchCounter
 import io.fastpix.data.sdkBuild.SDKBuildConfig
 import io.fastpix.data.storage.EventJsonCodec
 import io.fastpix.data.utils.Logger
+import io.fastpix.data.utils.Utils
 import io.fastpix.data.utils.ScalingTracker
 import java.util.concurrent.atomic.AtomicReference
 
@@ -63,6 +68,55 @@ class FastPixDataSDK {
     private var sessionCreatedAtMs: Long = 0L
     private var lastVisibleAtMs: Long = 0L
     private var totalVisibleDurationMs: Long = 0L
+
+    private val adPauseHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var adPauseHoldPosted = false
+    /** A content seeking was sent and its seeked has not been yet */
+    @Volatile private var seekOpen = false
+    /** The open seek was ended at an ad event, so the player's own seeked for it is not sent again */
+    @Volatile private var seekClosedByAd = false
+    /** A break ended before content's first playing (a preroll), so the content has yet to start */
+    @Volatile private var breakEndedBeforeContent = false
+    /** A buffering dropped as content startup, whose buffered is dropped with it */
+    @Volatile private var startupStallOpen = false
+    private val adPauseHoldExpired = Runnable {
+        adPauseHoldPosted = false
+        val config = configuration ?: return@Runnable
+        val dispatcher = eventDispatcher ?: return@Runnable
+        if (!currentState().isAcceptingEvents()) return@Runnable
+        val playerInstanceId = sdkStateService?.sdkState?.value?.playerId
+        emitAdRows(config, dispatcher, AdTracker.releaseHeldPause(), config.videoData?.videoId, playerInstanceId)
+    }
+
+    /** The deadline the watchdog check is posted for, or null when none is posted */
+    private var watchdogPostedFor: Long? = null
+    private val watchdogDue = Runnable {
+        watchdogPostedFor = null
+        val config = configuration ?: return@Runnable
+        val dispatcher = eventDispatcher ?: return@Runnable
+        if (!currentState().isAcceptingEvents()) return@Runnable
+        val playerInstanceId = sdkStateService?.sdkState?.value?.playerId
+        emitAdRows(config, dispatcher, AdTracker.checkWatchdog(), config.videoData?.videoId, playerInstanceId)
+    }
+
+    /**
+     * Keeps one check posted for the open break's watchdog deadline. A failed or frozen player
+     * sends no events, so without it the timeout would wait for the next unrelated event
+     */
+    private fun armWatchdog() {
+        val deadline = AdTracker.watchdogDeadline()
+        if (deadline == watchdogPostedFor) return
+        cancelWatchdog()
+        deadline ?: return
+        watchdogPostedFor = deadline
+        adPauseHandler.postDelayed(watchdogDue, (deadline - Utils.currentTimeStamp()).coerceAtLeast(0L) + 1)
+    }
+
+    private fun cancelWatchdog() {
+        if (watchdogPostedFor == null) return
+        adPauseHandler.removeCallbacks(watchdogDue)
+        watchdogPostedFor = null
+    }
 
     private fun currentState(): SdkLifecycleState = lifecycleState.get()
 
@@ -132,6 +186,7 @@ class FastPixDataSDK {
         RenditionTracker.reset()
         PlaybackTracker.reset()
         PlayheadTracker.reset()
+        PlayerViewCounter.reset()
         AdTracker.reset()
         initializeDependencies()
 
@@ -169,7 +224,9 @@ class FastPixDataSDK {
     private data class EventDispatchSpec(
         val eventName: String,
         val build: (SDKConfiguration, Int?) -> io.fastpix.data.domain.model.events.BaseEvent,
-        val sideEffect: () -> Unit
+        val sideEffect: () -> Unit,
+        /** What [build] does to view metrics, run instead of it when the event is applied but not sent */
+        val record: (SDKConfiguration, Int?) -> Unit = { _, _ -> },
     )
 
     /** Ad events and the tracker event each one applies */
@@ -186,17 +243,27 @@ class FastPixDataSDK {
         PlayerEventType.adBreakEnd to AdTracker.AdEventType.BREAK_END,
         PlayerEventType.prerollScheduled to AdTracker.AdEventType.PREROLL_SCHEDULED,
         PlayerEventType.prerollRequested to AdTracker.AdEventType.PREROLL_REQUESTED,
+        PlayerEventType.adFirstQuartile to AdTracker.AdEventType.FIRST_QUARTILE,
+        PlayerEventType.adMidpoint to AdTracker.AdEventType.MIDPOINT,
+        PlayerEventType.adThirdQuartile to AdTracker.AdEventType.THIRD_QUARTILE,
+        PlayerEventType.adSkipped to AdTracker.AdEventType.SKIPPED,
+        PlayerEventType.adCanceled to AdTracker.AdEventType.CANCELED,
+        PlayerEventType.adClick to AdTracker.AdEventType.CLICK,
     )
 
     /** Seeks inside an ad break are the player repositioning itself around the ad, not the viewer */
     private val DROPPED_DURING_AD_BREAK = setOf(PlayerEventType.seeking, PlayerEventType.seeked)
+
+    /** Inside a break these are the ad's own playback, reported by ad rows once those are sent */
+    private val REPLACED_BY_AD_ROWS = setOf(PlayerEventType.play, PlayerEventType.playing, PlayerEventType.pause)
 
     private val eventDispatchTable: Map<PlayerEventType, EventDispatchSpec> by lazy {
         mapOf(
             PlayerEventType.play to EventDispatchSpec(
                 "play",
                 { c, _ -> PlayEventBuilder.build(c) },
-                { ViewWatchCounter.start(); lastVisibleAtMs = System.currentTimeMillis() }
+                { ViewWatchCounter.start(); lastVisibleAtMs = System.currentTimeMillis() },
+                { c, _ -> PlayEventBuilder.record(c) }
             ),
             PlayerEventType.playerReady to EventDispatchSpec(
                 "playerReady",
@@ -216,7 +283,8 @@ class FastPixDataSDK {
             PlayerEventType.playing to EventDispatchSpec(
                 "playing",
                 { c, _ -> PlayingEventBuilder.build(c) },
-                { ViewWatchCounter.start() }
+                { ViewWatchCounter.start() },
+                { c, _ -> PlayingEventBuilder.record(c) }
             ),
             PlayerEventType.seeking to EventDispatchSpec(
                 "seeking",
@@ -226,7 +294,8 @@ class FastPixDataSDK {
             PlayerEventType.pause to EventDispatchSpec(
                 "pause",
                 { c, o -> PauseEventBuilder.build(c, o) },
-                ::onPauseSideEffect
+                ::onPauseSideEffect,
+                { c, o -> PauseEventBuilder.record(c, o) }
             ),
             PlayerEventType.buffering to EventDispatchSpec(
                 "buffering_start",
@@ -310,12 +379,55 @@ class FastPixDataSDK {
         val playerInstanceId = sdkStateService?.sdkState?.value?.playerId
 
         if (event == PlayerEventType.viewBegin) {
+            seekOpen = false
+            seekClosedByAd = false
+            breakEndedBeforeContent = false
+            startupStallOpen = false
             handleViewBegin(config, dispatcher, videoId, playerInstanceId)
             return
         }
 
         AD_EVENT_TYPES[event]?.let { adEvent ->
+            // A seek that lands in a break (Media3 plays a midroll the seek skipped) ends there: the
+            // player reports seeked only once the ad plays, and seeks inside a break are dropped
+            // Content stops where the break starts: close its playing stretch there, or the ad's
+            // own playing would start a new one and the content played since the last pulse is lost
+            if (adEvent == AdTracker.AdEventType.BREAK_START) {
+                config.playerListener.playHeadTime()?.let { scalingTracker.calculateScalingForCurrentInterval(it.toLong()) }
+            }
+            // The seek ends at its first ad event, so the order is seeking, seeked, then the break's
+            // adRequest and adResponse (when its ad list was not prefetched) and adBreakStart. An ad
+            // event during a seek means the player has resolved where it lands
+            if (seekOpen) {
+                Logger.log(TAG, "SEEK_CLOSED: the seek reached ${adEvent.wireName}")
+                dispatchEvent(PlayerEventType.seeked, playheadTimeOverride)
+                seekClosedByAd = true
+            }
+            val wasInsideBreak = AdTracker.isInsideBreak()
             handleAdEvent(config, dispatcher, adEvent, videoId, playerInstanceId)
+            if (adEvent == AdTracker.AdEventType.BREAK_END && !PlaybackTracker.hasStarted()) {
+                breakEndedBeforeContent = true
+            }
+            if (adEvent == AdTracker.AdEventType.BREAK_END && wasInsideBreak && !AdTracker.isInsideBreak()) {
+                reportPausedAfterBreak(config, dispatcher, videoId, playerInstanceId)
+            }
+            return
+        }
+        adStallType(event)?.let { stall ->
+            // A stall during the ad is the ad's: adBuffering and adBuffered, not content buffering
+            if (event == PlayerEventType.buffering) ViewWatchCounter.start()
+            eventDispatchTable[event]?.let { RenditionTracker.onContentEvent(it.eventName) }
+            handleAdEvent(config, dispatcher, stall, videoId, playerInstanceId)
+            return
+        }
+        if (isContentStartupStall(event)) {
+            Logger.log(TAG, "EVENT_SKIPPED: $event before content started after an ad break")
+            return
+        }
+        // The player's own seeked for a seek already ended at an ad event
+        if (event == PlayerEventType.seeked && seekClosedByAd) {
+            seekClosedByAd = false
+            Logger.log(TAG, "EVENT_SKIPPED: seeked for a seek already ended at an ad event")
             return
         }
         if (event in DROPPED_DURING_AD_BREAK && AdTracker.isBreakActive()) {
@@ -323,10 +435,25 @@ class FastPixDataSDK {
             return
         }
 
+        // A fatal error ends the open seek, and the player never reports its seeked. Sent here, every
+        // seeking has a seeked, which also carries the view's seek count and time
+        if (event == PlayerEventType.error && seekOpen && config.playerListener.getPlayerError().stopsPlayback()) {
+            Logger.log(TAG, "SEEK_CLOSED: a fatal error ended the seek")
+            dispatchEvent(PlayerEventType.seeked)
+        }
+
         val spec = eventDispatchTable[event] ?: return
+        val replacedByAdRow = event in REPLACED_BY_AD_ROWS && AdTracker.isInsideBreak()
         spec.sideEffect()
-        AdTracker.onContentEvent(spec.eventName)
+        val adPosition = if (event == PlayerEventType.pulse) config.playerListener.adPlayheadTime() else null
+        val adRows = AdTracker.onContentEvent(spec.eventName, adPosition)
         RenditionTracker.onContentEvent(spec.eventName)
+        emitAdRows(config, dispatcher, adRows, videoId, playerInstanceId)
+        if (replacedByAdRow) {
+            // Not sent, but view metrics still move exactly as when it is
+            spec.record(config, playheadTimeOverride)
+            return
+        }
         emitEvent(
             dispatcher,
             spec.build(config, playheadTimeOverride),
@@ -334,12 +461,61 @@ class FastPixDataSDK {
             videoId,
             playerInstanceId
         )
+        when (event) {
+            PlayerEventType.seeking -> {
+                seekOpen = true
+                seekClosedByAd = false
+            }
+            PlayerEventType.seeked -> seekOpen = false
+            // The seek was closed before the error; no seeked follows it
+            PlayerEventType.error -> if (config.playerListener.getPlayerError().stopsPlayback()) {
+                seekOpen = false
+                seekClosedByAd = false
+            }
+            else -> Unit
+        }
     }
 
     /**
-     * Applies an ad event to the ad state. The event itself is sent only once the collector
-     * accepts ad events; until then its fields ride the next content event
+     * A break that ends with the viewer paused (an ad skipped while paused) leaves content paused,
+     * and the player reports no new pause: content's pause is sent here, so the time until play
+     * counts as content paused, not as the ad's pause
      */
+    private fun reportPausedAfterBreak(
+        config: SDKConfiguration,
+        dispatcher: EventDispatcher,
+        videoId: String?,
+        playerInstanceId: String?
+    ) {
+        if (!AdTracker.isViewerPaused()) return
+        PlaybackTracker.onBreakEndedPaused()
+        Logger.log(TAG, "CONTENT_PAUSED: the break ended with playback paused")
+        emitEvent(dispatcher, PauseEventBuilder.build(config), "pause", videoId, playerInstanceId)
+    }
+
+    /**
+     * The stall between a preroll's end and content's first frame is content starting up, not a
+     * rebuffer: content without ads starts with play then playing and no buffering, and so does
+     * content after a preroll. Once content has played, a stall after a break is a content rebuffer
+     */
+    private fun isContentStartupStall(event: PlayerEventType): Boolean = when (event) {
+        PlayerEventType.buffering -> {
+            val startup = breakEndedBeforeContent && !PlaybackTracker.hasStarted() && !AdTracker.isInsideBreak()
+            if (startup) startupStallOpen = true
+            startup
+        }
+        PlayerEventType.buffered -> startupStallOpen.also { startupStallOpen = false }
+        else -> false
+    }
+
+    /** The ad event a content buffering or buffered stands for, when the stall is the ad's */
+    private fun adStallType(event: PlayerEventType): AdTracker.AdEventType? = when {
+        event == PlayerEventType.buffering && AdTracker.isInsideBreak() -> AdTracker.AdEventType.BUFFERING
+        event == PlayerEventType.buffered && AdTracker.isAdStallOpen() -> AdTracker.AdEventType.BUFFERED
+        else -> null
+    }
+
+    /** Applies an ad event to the ad state and sends the ad events it produced */
     private fun handleAdEvent(
         config: SDKConfiguration,
         dispatcher: EventDispatcher,
@@ -349,18 +525,61 @@ class FastPixDataSDK {
     ) {
         val listener = config.playerListener
         RenditionTracker.onAdBoundary()
-        AdTracker.onAdEvent(
+        val rows = AdTracker.onAdEvent(
             type = type,
             ad = listener.currentAd(),
             contentStarted = PlaybackTracker.hasStarted(),
             contentDurationMs = listener.sourceDuration()?.toLong()?.takeIf { it > 0 },
         )
-        if (!SdkFeatures.AD_EVENT_BEACONS_ENABLED) {
-            Logger.log(TAG, "AD_EVENT_TRACKED: ${type.wireName}")
-            return
-        }
-        emitEvent(dispatcher, AdEventBuilder.build(config, type), type.wireName, videoId, playerInstanceId)
+        Logger.log(TAG, "AD_EVENT_TRACKED: ${type.wireName}")
+        emitAdRows(config, dispatcher, rows, videoId, playerInstanceId)
     }
+
+    private fun emitAdRows(
+        config: SDKConfiguration,
+        dispatcher: EventDispatcher,
+        rows: List<AdTracker.AdRow>,
+        videoId: String?,
+        playerInstanceId: String?
+    ) {
+        rows.forEach { row ->
+            val event = AdEventBuilder.build(config, row.type)
+            row.occurredAt?.let { event.viewerTimeStamp = it }
+            breakPlayhead(row)?.let { event.playheadTime = it }
+            emitEvent(dispatcher, event, row.type.wireName, videoId, playerInstanceId, row)
+        }
+        if (!adPauseHoldPosted && AdTracker.hasHeldPause()) {
+            adPauseHoldPosted = true
+            adPauseHandler.postDelayed(adPauseHoldExpired, AdTracker.AD_PAUSE_HOLD_MS)
+        }
+        // A break that ended (failed, or timed out) on a stalled player leaves the viewer waiting:
+        // that is content buffering now, or the time would count as playing
+        if (AdTracker.takeStallOutlivedBreak()) dispatchEvent(PlayerEventType.buffering)
+        // Every ad and content event passes here, so the deadline is re-armed whenever it moves
+        armWatchdog()
+    }
+
+    /**
+     * Ad events of a break carry the content position the break sits at: content is frozen there
+     * while the ads play, but the player reports the position it resumes from (or, for a postroll,
+     * runs past) by the time the break's last events are sent. An error raised while its break is
+     * open is one of them. Requests and responses, and errors outside a break, keep the live position
+     * (the open break's cue, while one is open: see BaseEventFactory)
+     */
+    private fun breakPlayhead(row: AdTracker.AdRow): Int? {
+        val inBreak = row.type in IN_BREAK_ROWS ||
+            (row.type == AdTracker.AdEventType.ERROR && row.fields[AdTracker.IS_AD_PLAYING]?.booleanOrNull == true)
+        if (!inBreak) return null
+        return row.fields[AdTracker.TIME_OFFSET]?.content?.toDoubleOrNull()?.toInt()
+    }
+
+    private val IN_BREAK_ROWS = setOf(
+        AdTracker.AdEventType.BREAK_START, AdTracker.AdEventType.PLAY, AdTracker.AdEventType.PLAYING,
+        AdTracker.AdEventType.IMPRESSION, AdTracker.AdEventType.PAUSE, AdTracker.AdEventType.ENDED,
+        AdTracker.AdEventType.BREAK_END, AdTracker.AdEventType.FIRST_QUARTILE, AdTracker.AdEventType.MIDPOINT,
+        AdTracker.AdEventType.THIRD_QUARTILE, AdTracker.AdEventType.SKIPPED, AdTracker.AdEventType.CANCELED,
+        AdTracker.AdEventType.CLICK, AdTracker.AdEventType.BUFFERING, AdTracker.AdEventType.BUFFERED,
+    )
 
     private fun handleViewBegin(
         config: SDKConfiguration,
@@ -380,6 +599,7 @@ class FastPixDataSDK {
         lastVisibleAtMs = System.currentTimeMillis()
         sdkStateService?.viewBeginCalled()
         Logger.log(TAG, "VIEW_BEGIN_TRIGGERED: video became visible")
+        PlayerViewCounter.onViewBegin()
         emitEvent(
             dispatcher,
             ViewBeginEventBuilder.build(config),
@@ -417,6 +637,8 @@ class FastPixDataSDK {
         val newPlayerInstanceId = sdkStateService?.sdkState?.value?.playerId
 
         sdkStateService?.viewBeginCalled()
+        // The same player starts its next view
+        PlayerViewCounter.onViewBegin()
         emitEvent(
             dispatcher,
             PlayerReadyEventBuilder.build(config),
@@ -461,6 +683,16 @@ class FastPixDataSDK {
         )
 
         config?.let {
+            if (adPauseHoldPosted) {
+                adPauseHandler.removeCallbacks(adPauseHoldExpired)
+                adPauseHoldPosted = false
+            }
+            // A break the watchdog closes now still gets its adBreakEnd before viewCompleted
+            eventDispatcher?.let { dispatcher ->
+                val playerInstanceId = sdkStateService?.sdkState?.value?.playerId
+                emitAdRows(it, dispatcher, AdTracker.onContentEvent("viewCompleted"), it.videoData?.videoId, playerInstanceId)
+            }
+            cancelWatchdog() // the view is ending; nothing is left for it to close
             val viewCompletedEvent = ViewCompletedEventBuilder.build(it, playheadTimeOverride)
             viewCompletedEvent.trackedFields = TrackedFields.prepare(it, "viewCompleted", viewCompletedEvent.playheadTime).fields
             val payload = EventJsonCodec.serialize(viewCompletedEvent)
@@ -496,10 +728,11 @@ class FastPixDataSDK {
         eventData: io.fastpix.data.domain.model.events.BaseEvent,
         eventName: String,
         videoId: String?,
-        playerInstanceId: String?
+        playerInstanceId: String?,
+        adRow: AdTracker.AdRow? = null
     ) {
         Logger.log("EVENT_NAME_KEY", eventName)
-        val prepared = configuration?.let { config -> TrackedFields.prepare(config, eventName, eventData.playheadTime) }
+        val prepared = configuration?.let { config -> TrackedFields.prepare(config, eventName, eventData.playheadTime, adRow) }
         eventData.trackedFields = prepared?.fields
         val payload = EventJsonCodec.serialize(eventData)
         Logger.log(

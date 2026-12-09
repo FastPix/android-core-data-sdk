@@ -39,6 +39,12 @@ class PlayEvent(
 
 
 object PlayEventBuilder {
+    /** The play's effect on view metrics, for a play applied but not sent (inside an ad break) */
+    fun record(configService: SDKConfiguration) {
+        BaseEventFactory.observe(configService)
+        PlaybackTracker.onPlay()
+    }
+
     fun build(configService: SDKConfiguration): PlayEvent {
         val sdkStateService = DependencyContainer.getSDKStateService()
         val eventDataCalculator = DependencyContainer.getEventDataCalculator()

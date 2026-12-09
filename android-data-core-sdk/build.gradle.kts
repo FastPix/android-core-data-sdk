@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     id("com.google.devtools.ksp")
     id("maven-publish")
+    jacoco
 }
 
 android {
@@ -21,6 +22,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // JaCoCo coverage for the unit tests: createDebugUnitTestCoverageReport writes the XML
+            // report SonarCloud reads (build/reports/coverage/test/debug/report.xml)
+            enableUnitTestCoverage = true
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -31,6 +37,14 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric loads classes through its own class loader: without these JaCoCo
+            // records no coverage for them
+            it.extensions.configure(JacocoTaskExtension::class) {
+                isIncludeNoLocationClasses = true
+                excludes = listOf("jdk.internal.*")
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -106,7 +120,7 @@ publishing {
         create<MavenPublication>("bar") {
             groupId = "io.fastpix.data"
             artifactId = "core"
-            version = "1.3.2"
+            version = "1.3.3"
             artifact("${buildDir}/outputs/aar/android-data-core-sdk-release.aar")
 
             pom.withXml {

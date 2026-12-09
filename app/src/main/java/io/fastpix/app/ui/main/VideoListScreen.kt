@@ -23,12 +23,16 @@ class VideoListScreen : AppCompatActivity() {
         binding.recyclerView.adapter = videoAdapter
         bindPlaybackOptions()
 
-        videoAdapter.onVideoClick = { video ->
+        videoAdapter.onVideoClick = click@{ video ->
+            if (video?.id == CUSTOM_ADS_ENTRY_ID) {
+                startActivity(Intent(this, AdBuilderActivity::class.java))
+                return@click
+            }
             val intent = Intent(this, VideoPlayerActivity::class.java)
             intent.putExtra("video_model", video)
-            val index = dummyData.indexOfFirst { it.id == video?.id }
+            val index = dummyData.filter { it.id != CUSTOM_ADS_ENTRY_ID }.indexOfFirst { it.id == video?.id }
             intent.putExtra("current_index", if (index >= 0) index else 0)
-            intent.putParcelableArrayListExtra("video_list", ArrayList(dummyData))
+            intent.putParcelableArrayListExtra("video_list", ArrayList(dummyData.filter { it.id != CUSTOM_ADS_ENTRY_ID }))
             startActivity(intent)
         }
     }

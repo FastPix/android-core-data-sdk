@@ -13,7 +13,7 @@ data class AdModel(
     val partner: String? = null,
     val dealId: String? = null,
     val clickUrl: String? = null,
-    /** Seconds into the ad after which it can be skipped, as VAST and IMA report it */
+    /** Seconds into the ad after which it can be skipped, as VAST and IMA report it; sent in milliseconds */
     val skipTimeOffset: Double? = null,
     val wrapperAdIds: List<String>? = null,
     val wrapperCreativeIds: List<String>? = null,
@@ -51,6 +51,6 @@ data class AdModel(
     val errorMessage: String? = null,
     /** Component that raised the error, e.g. "ima" or "media3-hls" */
     val errorSource: String? = null,
-    /** Whether the error ended the break */
+    /** Whether the source says the failure is final, for example an IMA ad error */
     val errorFatal: Boolean? = null,
 )

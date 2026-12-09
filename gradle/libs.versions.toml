@@ -28,7 +28,7 @@ appcompatV7 = "28.0.0"
 constraintLayoutVersion = "2.0.4"
 livedata = "1.1.1"
 viewmodel = "1.1.1"
-exoplayer = "1.8.0"
+exoplayer = "1.11.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

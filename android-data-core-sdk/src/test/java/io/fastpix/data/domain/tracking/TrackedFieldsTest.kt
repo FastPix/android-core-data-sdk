@@ -156,7 +156,7 @@ class TrackedFieldsTest {
         val begin = accepted("viewBegin")!!
         assertEquals(JsonPrimitive("ad-1"), begin[AdTracker.AD_ID])
         assertEquals(JsonPrimitive("A,B"), begin[AdTracker.WRAPPER_SYSTEMS])
-        assertEquals(JsonPrimitive(5.0), begin[AdTracker.SKIP_TIME_OFFSET])
+        assertEquals(JsonPrimitive(5_000L), begin[AdTracker.SKIP_TIME_OFFSET])
         assertFalse(accepted("play").orEmpty().containsKey(AdTracker.AD_ID))
         assertEquals(JsonPrimitive("cr-1"), accepted("viewCompleted")!![AdTracker.CREATIVE_ID])
     }

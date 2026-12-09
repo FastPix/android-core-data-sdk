@@ -28,6 +28,11 @@ class RequestCompletedEvent(
     @SerialName("rqhn") var requestHostName: String? = null,
     @SerialName("rqca") var requestCancel: String? = null,
     @SerialName("vdsoaobi") var audioBitrate: Int? = null,
+    @SerialName("rqst") var requestStart: Long? = null,
+    @SerialName("rqrpst") var requestResponseStart: Long? = null,
+    @SerialName("rqrped") var requestResponseEnd: Long? = null,
+    @SerialName("rqbyld") var requestBytesLoaded: Long? = null,
+    @SerialName("rqlbbi") var requestLabeledBitrate: Int? = null,
 ) : BaseEvent
 
 object RequestCompletedEventBuilder {
@@ -56,6 +61,12 @@ object RequestCompletedEventBuilder {
             // HLS audio is measured from its segments, which load after the first variantChanged
             // has gone out, so the value also rides each request, as on Web
             audioBitrate = configService.playerListener.audioBitrate()?.takeIf { it > 0 },
+            // Timing and size, from which request latency, throughput and bitrate are calculated
+            requestStart = bandWidthModel?.requestStart?.takeIf { it > 0 },
+            requestResponseStart = bandWidthModel?.requestResponseStart?.takeIf { it > 0 },
+            requestResponseEnd = bandWidthModel?.requestResponseEnd?.takeIf { it > 0 },
+            requestBytesLoaded = bandWidthModel?.requestBytesLoaded?.takeIf { it > 0 },
+            requestLabeledBitrate = bandWidthModel?.requestLabeledBitrate?.takeIf { it > 0 },
             eventName = "requestCompleted"
         )
     }
