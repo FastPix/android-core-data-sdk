@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.4]
+### Fixed
+- `view_ad_playing_time` counts only time an ad is on screen. It also counted the time an ad was loading (from `adPlay` to its first frame) and the whole time of an ad that never loaded, for example 5.4 s for a midroll whose ad failed after `adPlay`.
+
 ## [1.3.3]
 ### Added
 - `player_view_count` (`plveco`) on `viewBegin` and `viewCompleted`: the views started on this player, this one included (1 for the first). The first SDK sent it; the rewrite had dropped it.

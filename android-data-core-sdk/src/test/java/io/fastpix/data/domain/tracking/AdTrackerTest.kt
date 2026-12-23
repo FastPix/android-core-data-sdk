@@ -135,8 +135,9 @@ class AdTrackerTest {
         advance(5)
         ad(T.BREAK_END, second)
 
-        // 10,000 (held to the first ad's length) + 7 + 14,940, never the 14 ms with no ad open
-        assertEquals(24_947L, count(AdTracker.PLAYING_TIME))
+        // 10,000 (held to the first ad's length) + 14,940: never the 14 ms with no ad open, nor the
+        // 7 ms the second ad loaded before its first frame
+        assertEquals(24_940L, count(AdTracker.PLAYING_TIME))
     }
 
     @Test
@@ -452,8 +453,42 @@ class AdTrackerTest {
         advance(10_000) // content again
         content("pause")
 
-        // Playing never stopped across the break opening, so its 2s count too
-        assertEquals(9_000L, count(AdTracker.PLAYING_TIME))
+        // From the ad's first frame only: the 2s it loaded are not ad playing time
+        assertEquals(7_000L, count(AdTracker.PLAYING_TIME))
+    }
+
+    @Test
+    fun `an ad that never loads plays no ad time`() {
+        // Gowtham's 0a880e06: content kept playing while the midroll ad loaded, then failed
+        content("playing")
+        advance(5_000)
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        advance(5_436)
+        ad(T.ERROR)
+        ad(T.BREAK_END)
+        advance(3_000)
+        content("pause")
+
+        assertNull(count(AdTracker.PLAYING_TIME))
+    }
+
+    @Test
+    fun `an ad stalled before its first frame plays no ad time until it shows`() {
+        content("playing")
+        ad(T.BREAK_START)
+        ad(T.PLAY)
+        content("buffering_start")
+        AdTracker.onBufferingStart() // loading, before the first frame
+        advance(8_000)
+        content("buffering_end")
+        AdTracker.onBufferingEnd()
+        content("playing") // first frame
+        advance(4_000)
+        ad(T.ENDED)
+        ad(T.BREAK_END)
+
+        assertEquals(4_000L, count(AdTracker.PLAYING_TIME))
     }
 
     @Test

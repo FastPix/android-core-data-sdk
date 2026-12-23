@@ -56,7 +56,7 @@ Add the dependency to your app's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("io.fastpix.data:core:1.3.3")
+    implementation("io.fastpix.data:core:1.3.4")
 }
 ```
 

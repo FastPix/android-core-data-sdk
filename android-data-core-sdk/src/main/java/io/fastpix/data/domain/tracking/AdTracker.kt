@@ -1228,17 +1228,16 @@ object AdTracker {
         val startedAt = sliceStartedAt
         sliceStartedAt = now
         // Playing means playing: not paused or stopped (contentPlaying), and not stalled
-        if (!contentPlaying || adRebufferSince != null || startedAt == null || !breakActive || breakEndedAt != null) return
+        if (!contentPlaying || adRebufferSince != null || adStartupStall || startedAt == null || !breakActive || breakEndedAt != null) return
+        // Only an ad on screen plays: not the wait before adPlay, an ad still loading (no first
+        // frame yet), one that never loaded, or the gap after an ad ended before the next adPlay
+        val attempt = scope?.takeIf { insideBreak() }?.current() ?: return
+        if (!attempt.isOpen || !attempt.firstFrame) return
         var played = (now - startedAt).coerceAtLeast(0L)
-        val attempt = scope?.takeIf { insideBreak() }?.current()
-        if (attempt != null) {
-            // An ad that ended plays no more: not in the gap before the next ad's adPlay
-            if (!attempt.isOpen) return
-            // Players report playing a little before the ad's frames move (about 100 ms on some
-            // devices), so the clock can run past the ad's own length; an ad plays its length at most
-            attempt.assetDuration?.let { duration -> played = played.coerceAtMost((duration - attempt.playedMs).coerceAtLeast(0L)) }
-            attempt.playedMs += played
-        }
+        // Players report playing a little before the ad's frames move (about 100 ms on some
+        // devices), so the clock can run past the ad's own length; an ad plays its length at most
+        attempt.assetDuration?.let { duration -> played = played.coerceAtMost((duration - attempt.playedMs).coerceAtLeast(0L)) }
+        attempt.playedMs += played
         add(PLAYING_TIME, played)
     }
 
